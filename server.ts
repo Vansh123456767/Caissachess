@@ -13,6 +13,7 @@ import {
   type PuzzleDifficulty,
   type PuzzleSortOrder,
 } from './src/data/puzzleCatalog.ts';
+import { getDailyPuzzleForDate } from './src/data/dailyPuzzles.ts';
 import {
   getPlanLimits,
   getTodayQuotaDate,
@@ -26,6 +27,7 @@ import {
   evaluateGameResult,
   makeMove,
   parseFen,
+  parsePgn,
   toFen,
   uciToMove,
 } from './src/engine/chessEngine.ts';
@@ -330,8 +332,45 @@ function saveStore(data: StoreData): void {
 }
 
 const store: StoreData = loadStore();
-const revokedTokenIds = new Set<string>();
+const revokedTokenIds = new Map<string, number>();
 const authAttempts = new Map<string, { count: number; resetAt: number }>();
+const apiRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function pruneExpiringMap<T extends { resetAt: number }>(
+  map: Map<string, T>,
+  now: number,
+  maxSize = 5000
+): void {
+  if (map.size <= maxSize / 2) return;
+  for (const [k, v] of map.entries()) {
+    if (v.resetAt <= now) map.delete(k);
+  }
+  while (map.size > maxSize) {
+    const firstKey = map.keys().next().value;
+    if (firstKey === undefined) break;
+    map.delete(firstKey);
+  }
+}
+
+function pruneRevokedTokens(nowSec: number): void {
+  if (revokedTokenIds.size < 500) return;
+  for (const [jti, exp] of revokedTokenIds.entries()) {
+    if (exp <= nowSec) revokedTokenIds.delete(jti);
+  }
+  while (revokedTokenIds.size > 10_000) {
+    const firstKey = revokedTokenIds.keys().next().value;
+    if (firstKey === undefined) break;
+    revokedTokenIds.delete(firstKey);
+  }
+}
+
+function opaquePublicId(prefix: string, rawId: string): string {
+  return `${prefix}-${crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`${prefix}:${rawId}`)
+    .digest('hex')
+    .slice(0, 12)}`;
+}
 
 function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -375,7 +414,7 @@ function signToken(user: StoredUser): string {
   return `${payloadB64}.${sigB64}`;
 }
 
-function verifyToken(token: string): { user: StoredUser; jti: string } | null {
+function verifyToken(token: string): { user: StoredUser; jti: string; exp: number } | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payloadB64, sigB64] = parts;
@@ -400,7 +439,7 @@ function verifyToken(token: string): { user: StoredUser; jti: string } | null {
     if (revokedTokenIds.has(payload.jti)) return null;
     const user = store.users.find((u) => u.id === payload.sub);
     if (!user) return null;
-    return { user, jti: payload.jti };
+    return { user, jti: payload.jti, exp: payload.exp };
   } catch {
     return null;
   }
@@ -432,6 +471,7 @@ function toPublicUser(u: StoredUser) {
 interface AuthedRequest extends Request {
   authUser?: StoredUser;
   authJti?: string;
+  authExp?: number;
 }
 
 function extractBearer(req: Request): string | null {
@@ -454,12 +494,14 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   }
   req.authUser = verified.user;
   req.authJti = verified.jti;
+  req.authExp = verified.exp;
   next();
 }
 
 function checkAuthRateLimit(req: Request, res: Response): boolean {
   const ip = req.ip || 'local';
   const now = Date.now();
+  pruneExpiringMap(authAttempts, now);
   const entry = authAttempts.get(ip);
   if (!entry || entry.resetAt <= now) {
     authAttempts.set(ip, { count: 1, resetAt: now + 60_000 });
@@ -471,6 +513,93 @@ function checkAuthRateLimit(req: Request, res: Response): boolean {
   }
   entry.count += 1;
   return true;
+}
+
+function checkApiRateLimit(
+  req: Request,
+  res: Response,
+  scope: string,
+  maxRequests = 40,
+  windowMs = 60_000
+): boolean {
+  const ip = req.ip || 'local';
+  const key = `${scope}:${ip}`;
+  const now = Date.now();
+  pruneExpiringMap(apiRateBuckets, now);
+  const entry = apiRateBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    apiRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) {
+    res.status(429).json({ error: 'Too many requests. Please slow down and try again.' });
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
+function createSocketRateLimiter(maxMessages: number, windowMs: number) {
+  let count = 0;
+  let resetAt = Date.now() + windowMs;
+  return (): boolean => {
+    const now = Date.now();
+    if (now >= resetAt) {
+      count = 1;
+      resetAt = now + windowMs;
+      return true;
+    }
+    if (count >= maxMessages) return false;
+    count += 1;
+    return true;
+  };
+}
+
+function isSensitiveRequestPath(rawPath: string): boolean {
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return true;
+  }
+  const lower = decoded.replace(/\\/g, '/').toLowerCase();
+  if (lower.includes('..')) return true;
+  const segments = lower.split('/').filter(Boolean);
+  if (
+    segments.some(
+      (seg, idx) =>
+        seg.startsWith('.') &&
+        seg !== '.well-known' &&
+        !(seg === '.vite' && idx > 0 && segments[idx - 1] === 'node_modules')
+    )
+  ) {
+    return true;
+  }
+  if (lower === '/data' || lower.startsWith('/data/') || lower.startsWith('/docs/.')) {
+    return true;
+  }
+  if (
+    lower === '/server.ts' ||
+    lower === '/package.json' ||
+    lower === '/package-lock.json' ||
+    lower === '/bun.lock' ||
+    lower === '/bun.lockb' ||
+    lower === '/tsconfig.json' ||
+    lower === '/vite.config.ts' ||
+    lower === '/metadata.json'
+  ) {
+    return true;
+  }
+  if (
+    lower.endsWith('.map') ||
+    lower.endsWith('.pem') ||
+    lower.endsWith('.key') ||
+    lower.endsWith('.sqlite') ||
+    lower.endsWith('.db')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function formatTournamentForClient(t: StoredTournament, userId?: string) {
@@ -494,10 +623,10 @@ function formatTournamentForClient(t: StoredTournament, userId?: string) {
     currentRound: t.currentRound,
     status: t.status,
     joined,
-    ownerId: t.ownerId,
+    isOwner: Boolean(userId && t.ownerId && t.ownerId === userId),
     createdBy: t.createdBy,
     players: humanPlayers.map((p) => ({
-      id: p.id,
+      id: opaquePublicId('tp', p.id),
       name: p.name,
       rating: p.rating,
       score: p.score,
@@ -521,7 +650,49 @@ function normalizeUsername(raw: unknown): string {
 const USERNAME_REGEX = /^[\p{L}\p{N}_. @+-]{3,48}$/u;
 
 async function startServer() {
+  const isProd = process.env.NODE_ENV === 'production';
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Security response headers (iframe-compatible; omits X-Frame-Options)
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(), interest-cohort=()'
+    );
+    if (isProd) {
+      res.setHeader(
+        'Content-Security-Policy',
+        [
+          "default-src 'self'",
+          "script-src 'self' https://checkout.razorpay.com",
+          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          "font-src 'self' https://fonts.gstatic.com data:",
+          "img-src 'self' data: blob: https://*.razorpay.com",
+          "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com",
+          "connect-src 'self' ws: wss: https://lichess.org https://explorer.lichess.ovh https://tablebase.lichess.ovh https://api.razorpay.com https://lumberjack.razorpay.com",
+          "worker-src 'self' blob:",
+          "object-src 'none'",
+          "base-uri 'self'",
+        ].join('; ')
+      );
+    }
+    next();
+  });
+
+  // Block direct HTTP access to dotfiles, store files, server code, and source maps
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (isSensitiveRequestPath(req.path)) {
+      res.status(404).type('text/plain').send('Not Found');
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '100kb' }));
 
   // ==================== AUTHENTICATION ROUTES ====================
@@ -607,7 +778,9 @@ async function startServer() {
 
   app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res: Response) => {
     if (req.authJti) {
-      revokedTokenIds.add(req.authJti);
+      const nowSec = Math.floor(Date.now() / 1000);
+      pruneRevokedTokens(nowSec);
+      revokedTokenIds.set(req.authJti, req.authExp || nowSec + 7 * 24 * 60 * 60);
     }
     res.json({ ok: true });
   });
@@ -692,6 +865,7 @@ async function startServer() {
   });
 
   app.post('/api/payments/create-order', async (req: Request, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'payments', 20)) return;
     const auth = resolveOptionalAuth(req, res);
     if (!auth.ok) return;
     const user = auth.user;
@@ -767,6 +941,11 @@ async function startServer() {
           createdAt: new Date().toISOString(),
         };
         store.payments.push(order);
+        if (store.payments.length > 1000) {
+          const paid = store.payments.filter((p) => p.status === 'paid');
+          const pending = store.payments.filter((p) => p.status === 'pending').slice(-300);
+          store.payments = [...paid.slice(-700), ...pending];
+        }
         saveStore(store);
 
         res.status(201).json({
@@ -799,6 +978,11 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     store.payments.push(order);
+    if (store.payments.length > 1000) {
+      const paid = store.payments.filter((p) => p.status === 'paid');
+      const pending = store.payments.filter((p) => p.status === 'pending').slice(-300);
+      store.payments = [...paid.slice(-700), ...pending];
+    }
     saveStore(store);
 
     res.status(201).json({
@@ -812,6 +996,7 @@ async function startServer() {
   });
 
   app.post('/api/payments/verify', async (req: Request, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'payments', 20)) return;
     const auth = resolveOptionalAuth(req, res);
     if (!auth.ok) return;
     const user = auth.user;
@@ -1151,24 +1336,40 @@ async function startServer() {
   // ==================== DYNAMIC PUZZLE FILTERING API ====================
   app.get('/api/puzzles', (req: Request, res: Response) => {
     const rawDiff = typeof req.query.difficulty === 'string' ? req.query.difficulty : 'all';
+    const rawTheme = typeof req.query.theme === 'string' ? req.query.theme.trim() : 'all';
     const rawSort = typeof req.query.sort === 'string' ? req.query.sort : 'default';
 
     const difficulty: PuzzleDifficulty =
       rawDiff === 'easy' || rawDiff === 'medium' || rawDiff === 'hard' ? rawDiff : 'all';
+    const theme = rawTheme || 'all';
     const sort: PuzzleSortOrder =
       rawSort === 'rating-asc' || rawSort === 'rating-desc' ? rawSort : 'default';
 
+    const themeNormalized = theme.toLowerCase();
+    const matchesTheme = (themes: string[]) =>
+      themeNormalized === 'all' || themes.some((t) => t.toLowerCase() === themeNormalized);
+
+    const themePool = CURATED_PUZZLES.filter((p) => matchesTheme(p.themes));
     const counts = {
-      all: CURATED_PUZZLES.length,
-      easy: CURATED_PUZZLES.filter((p) => getPuzzleDifficulty(p.rating) === 'easy').length,
-      medium: CURATED_PUZZLES.filter((p) => getPuzzleDifficulty(p.rating) === 'medium').length,
-      hard: CURATED_PUZZLES.filter((p) => getPuzzleDifficulty(p.rating) === 'hard').length,
+      all: themePool.length,
+      easy: themePool.filter((p) => getPuzzleDifficulty(p.rating) === 'easy').length,
+      medium: themePool.filter((p) => getPuzzleDifficulty(p.rating) === 'medium').length,
+      hard: themePool.filter((p) => getPuzzleDifficulty(p.rating) === 'hard').length,
     };
 
-    let filtered =
+    const difficultyPool =
       difficulty === 'all'
         ? [...CURATED_PUZZLES]
         : CURATED_PUZZLES.filter((p) => getPuzzleDifficulty(p.rating) === difficulty);
+
+    const themeCounts: Record<string, number> = {};
+    for (const p of difficultyPool) {
+      for (const t of p.themes) {
+        themeCounts[t] = (themeCounts[t] || 0) + 1;
+      }
+    }
+
+    let filtered = difficultyPool.filter((p) => matchesTheme(p.themes));
 
     if (sort === 'rating-asc') {
       filtered.sort((a, b) => a.rating - b.rating);
@@ -1176,7 +1377,102 @@ async function startServer() {
       filtered.sort((a, b) => b.rating - a.rating);
     }
 
-    res.json({ puzzles: filtered, counts, difficulty, sort });
+    res.json({ puzzles: filtered, counts, themeCounts, difficulty, theme, sort });
+  });
+
+  app.get('/api/puzzles/daily', async (req: Request, res: Response) => {
+    const todayKey = getTodayQuotaDate();
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : todayKey;
+    const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : todayKey;
+    const preferLocal = req.query.source === 'local';
+
+    if (!preferLocal && dateKey === todayKey) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2200);
+        const resp = await fetch('https://lichess.org/api/puzzle/daily', {
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            game?: { pgn?: string };
+            puzzle?: {
+              id?: string;
+              rating?: number;
+              themes?: string[];
+              initialPly?: number;
+              solution?: string[];
+            };
+          };
+          const pgn = data?.game?.pgn;
+          const puz = data?.puzzle;
+          if (
+            pgn &&
+            puz?.id &&
+            Array.isArray(puz.solution) &&
+            puz.solution.length > 0 &&
+            puz.solution.length <= 20
+          ) {
+            const parsed = parsePgn(pgn);
+            const targetPly =
+              typeof puz.initialPly === 'number'
+                ? Math.min(Math.max(0, puz.initialPly + 1), parsed.fens.length - 1)
+                : Math.max(0, parsed.fens.length - 1);
+            const fen = parsed.fens[targetPly];
+            if (fen) {
+              const st = parseFen(fen, 'standard');
+              const firstMoveValid = uciToMove(st, puz.solution[0]);
+              if (firstMoveValid) {
+                const themes =
+                  Array.isArray(puz.themes) && puz.themes.length > 0
+                    ? puz.themes.slice(0, 4).map((t) =>
+                        t
+                          .replace(/([A-Z])/g, ' $1')
+                          .replace(/^./, (c) => c.toUpperCase())
+                          .trim()
+                      )
+                    : ['Daily Challenge', 'Tactics'];
+                res.json({
+                  date: dateKey,
+                  sourceKind: 'external',
+                  bonusXp: 40,
+                  bonusCoins: 30,
+                  puzzle: {
+                    id: `lichess-daily-${puz.id}`,
+                    title: 'Global Daily Challenge (Live)',
+                    rating: typeof puz.rating === 'number' ? puz.rating : 1550,
+                    themes,
+                    fen,
+                    solutionUci: puz.solution,
+                    playerColor: st.turn,
+                    source: 'Lichess Daily Feed',
+                    story:
+                      'Live daily tactical challenge fetched directly from the external puzzle feed. Solve today to earn bonus XP!',
+                  },
+                });
+                return;
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback to curated daily puzzle database below
+      }
+    }
+
+    const fallback = getDailyPuzzleForDate(dateKey);
+    res.json({
+      date: fallback.date,
+      sourceKind: 'curated',
+      bonusXp: 40,
+      bonusCoins: 30,
+      puzzle: {
+        ...fallback.puzzle,
+        source: 'Curated Daily List',
+      },
+    });
   });
 
   // ==================== HUMAN-ONLY LEADERBOARD & BOT STATUS ====================
@@ -1201,6 +1497,7 @@ async function startServer() {
   });
 
   app.post('/api/leaderboard/checkin', (req: Request, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'leaderboard-checkin', 30)) return;
     const auth = resolveOptionalAuth(req, res);
     if (!auth.ok) return;
 
@@ -1261,12 +1558,22 @@ async function startServer() {
         isBot: false,
         lastSeenAt: now,
       });
+      if (store.visitors.length > 2000) {
+        store.visitors.sort((a, b) => a.lastSeenAt.localeCompare(b.lastSeenAt));
+        store.visitors = store.visitors.slice(-2000);
+      }
     }
     saveStore(store);
     res.json({ ok: true });
   });
 
   app.get('/api/leaderboard', (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    const verified = token ? verifyToken(token) : null;
+    const rawVisitorId =
+      typeof req.query.visitorId === 'string' ? req.query.visitorId.trim() : '';
+    const validVisitorId = /^[a-zA-Z0-9_-]{8,64}$/.test(rawVisitorId) ? rawVisitorId : '';
+
     const rawCategory = typeof req.query.category === 'string' ? req.query.category : 'blitz';
     const category =
       rawCategory === 'bullet' ||
@@ -1294,10 +1601,11 @@ async function startServer() {
       .map((u) => {
         const bot = Boolean(u.isBot) || isBotAccount({ username: u.username });
         return {
-          id: u.id,
+          id: opaquePublicId('lb', u.id),
           username: u.username,
           rating: Math.max(400, u.rating + (categoryOffset[category] || 0)),
           isBot: bot,
+          isYou: verified ? u.id === verified.user.id : false,
           source: 'account' as const,
         };
       });
@@ -1314,10 +1622,11 @@ async function startServer() {
             !accountNames.has(v.usernameLower))
       )
       .map((v) => ({
-        id: v.id,
+        id: opaquePublicId('vis', v.id),
         username: 'Anonymous',
         rating: v.ratings?.[category] ?? 1620,
         isBot: false,
+        isYou: !verified && Boolean(validVisitorId && v.id === validVisitorId),
         source: 'visitor' as const,
       }));
 
@@ -1336,6 +1645,7 @@ async function startServer() {
   });
 
   app.post('/api/tournaments', requireAuth, (req: AuthedRequest, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'tournaments-write', 20)) return;
     const user = req.authUser!;
     const format = req.body?.format === 'swiss' ? 'swiss' : 'arena';
     const variant =
@@ -1391,6 +1701,11 @@ async function startServer() {
     };
 
     store.tournaments.unshift(created);
+    if (store.tournaments.length > 60) {
+      const defaults = new Set(['arena-blitz', 'arena-crazyhouse', 'swiss-open']);
+      const kept = store.tournaments.filter((t, i) => i < 60 || defaults.has(t.id));
+      store.tournaments = kept.slice(0, 65);
+    }
     saveStore(store);
     res.status(201).json({ tournament: formatTournamentForClient(created, user.id) });
   });
@@ -1518,7 +1833,7 @@ async function startServer() {
   });
 
   // ==================== GLOBAL TOURNAMENT CHAT (REST + WEBSOCKET) ====================
-  const wssTournamentChat = new WebSocketServer({ noServer: true });
+  const wssTournamentChat = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
   function broadcastTournamentChat(payload: unknown): void {
     const serialized = JSON.stringify(payload);
@@ -1578,6 +1893,7 @@ async function startServer() {
   });
 
   app.post('/api/tournaments/chat', (req: Request, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'tournament-chat', 25)) return;
     const auth = resolveOptionalAuth(req, res);
     if (!auth.ok) return;
 
@@ -1598,6 +1914,7 @@ async function startServer() {
   });
 
   wssTournamentChat.on('connection', (ws) => {
+    const allowMessage = createSocketRateLimiter(12, 10_000);
     ws.send(
       JSON.stringify({
         type: 'chat:init',
@@ -1611,6 +1928,10 @@ async function startServer() {
     });
 
     ws.on('message', (raw) => {
+      if (!allowMessage()) {
+        ws.send(JSON.stringify({ type: 'chat:error', error: 'Chat rate limit reached. Slow down.' }));
+        return;
+      }
       try {
         const parsed = JSON.parse(raw.toString()) as {
           type?: string;
@@ -1655,6 +1976,7 @@ async function startServer() {
   });
 
   app.post('/api/puzzles/custom', (req: Request, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'custom-puzzles', 15)) return;
     const auth = resolveOptionalAuth(req, res);
     if (!auth.ok) return;
 
@@ -1735,6 +2057,7 @@ async function startServer() {
   });
 
   app.post('/api/clubs', (req: Request, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'clubs-write', 15)) return;
     const auth = resolveOptionalAuth(req, res);
     if (!auth.ok) return;
 
@@ -1745,6 +2068,10 @@ async function startServer() {
         : 'Friendly chess club & team war squad.';
     if (name.length < 3) {
       res.status(400).json({ error: 'Club name must be at least 3 characters.' });
+      return;
+    }
+    if (store.clubs.length >= 100) {
+      res.status(429).json({ error: 'Club registry capacity reached. Join an existing club.' });
       return;
     }
     if (store.clubs.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
@@ -1771,6 +2098,7 @@ async function startServer() {
   });
 
   app.post('/api/clubs/:id/join', (req: Request, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'clubs-join', 25)) return;
     const auth = resolveOptionalAuth(req, res);
     if (!auth.ok) return;
     const club = store.clubs.find((c) => c.id === req.params.id);
@@ -1778,19 +2106,19 @@ async function startServer() {
       res.status(404).json({ error: 'Club not found.' });
       return;
     }
+    const rawVisitorId = typeof req.body?.visitorId === 'string' ? req.body.visitorId.trim() : '';
+    const validVisitorId = /^[a-zA-Z0-9_-]{8,64}$/.test(rawVisitorId) ? rawVisitorId : '';
     const memberName = auth.user
       ? auth.user.username
-      : typeof req.body?.visitorId === 'string' && req.body.visitorId.trim()
-      ? `Guest-${req.body.visitorId.trim().slice(-4)}`
+      : validVisitorId
+      ? `Guest-${validVisitorId.slice(-4)}`
       : 'Anonymous';
-    const rawDelta = Number(req.body?.scoreDelta);
-    if (Number.isFinite(rawDelta) && rawDelta > 0) {
-      club.totalScore += Math.min(20, Math.round(rawDelta));
-    } else if (club.members.includes(memberName)) {
+
+    if (club.members.includes(memberName)) {
       if (club.members.length > 1) {
         club.members = club.members.filter((m) => m !== memberName);
       }
-    } else {
+    } else if (club.members.length < 500) {
       club.members.push(memberName);
       club.totalScore += 15;
     }
@@ -1808,8 +2136,13 @@ async function startServer() {
   });
 
   app.post('/api/tournaments/hall-of-fame', (req: Request, res: Response) => {
-    const tournamentId =
-      typeof req.body?.tournamentId === 'string' ? req.body.tournamentId.trim().slice(0, 64) : '';
+    if (!checkApiRateLimit(req, res, 'hall-of-fame', 15)) return;
+    const auth = resolveOptionalAuth(req, res);
+    if (!auth.ok) return;
+
+    const rawTournamentId =
+      typeof req.body?.tournamentId === 'string' ? req.body.tournamentId.trim() : '';
+    const tournamentId = /^[a-zA-Z0-9_-]{3,64}$/.test(rawTournamentId) ? rawTournamentId : '';
     const tournamentName =
       typeof req.body?.tournamentName === 'string'
         ? req.body.tournamentName.trim().slice(0, 80)
@@ -1817,7 +2150,7 @@ async function startServer() {
     const format =
       req.body?.format === 'swiss' || req.body?.format === 'knockout' ? req.body.format : 'arena';
     const rawPodium = Array.isArray(req.body?.podium) ? req.body.podium.slice(0, 3) : [];
-    if (!tournamentId || !tournamentName || rawPodium.length === 0) {
+    if (!tournamentId || tournamentName.length < 2 || rawPodium.length === 0) {
       res.status(400).json({ error: 'Tournament podium payload is incomplete.' });
       return;
     }
@@ -1833,12 +2166,20 @@ async function startServer() {
       format,
       completedAt: new Date().toISOString(),
       podium: rawPodium.map(
-        (p: { name?: unknown; isGuest?: unknown; score?: unknown }, idx: number) => ({
-          rank: (idx + 1) as 1 | 2 | 3,
-          name: typeof p?.name === 'string' ? p.name.slice(0, 48) : 'Player',
-          isGuest: Boolean(p?.isGuest),
-          score: Number(p?.score) || 0,
-        })
+        (p: { name?: unknown; isGuest?: unknown; score?: unknown }, idx: number) => {
+          const rawScore = Number(p?.score);
+          const safeScore = Number.isFinite(rawScore)
+            ? Math.max(0, Math.min(500, Math.round(rawScore * 10) / 10))
+            : 0;
+          const cleanName =
+            typeof p?.name === 'string' ? p.name.trim().slice(0, 48) || 'Player' : 'Player';
+          return {
+            rank: (idx + 1) as 1 | 2 | 3,
+            name: cleanName,
+            isGuest: Boolean(p?.isGuest),
+            score: safeScore,
+          };
+        }
       ),
     };
     store.hallOfFame.unshift(entry);
@@ -1899,7 +2240,7 @@ async function startServer() {
 
   const arenaRooms = new Map<string, ArenaRoom>();
   let arenaQueue: ArenaQueueEntry[] = [];
-  const wssArena = new WebSocketServer({ noServer: true });
+  const wssArena = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
   function parseTimeControlMs(tc: string): { baseMs: number; incMs: number } {
     const parts = tc.split('+').map((n) => parseInt(n, 10));
@@ -2060,8 +2401,13 @@ async function startServer() {
 
   wssArena.on('connection', (ws) => {
     let activeRoomId: string | null = null;
+    const allowMessage = createSocketRateLimiter(30, 5_000);
 
     ws.on('message', (raw) => {
+      if (!allowMessage()) {
+        ws.send(JSON.stringify({ type: 'arena:error', error: 'Rate limit exceeded. Slow down.' }));
+        return;
+      }
       try {
         const msg = JSON.parse(raw.toString()) as {
           type?: string;
@@ -2126,6 +2472,10 @@ async function startServer() {
         }
 
         if (msg.type === 'room:create') {
+          if (arenaRooms.size >= 250) {
+            ws.send(JSON.stringify({ type: 'arena:error', error: 'Arena capacity reached. Try again shortly.' }));
+            return;
+          }
           const variant: ChessVariant =
             msg.variant && VALID_VARIANTS.has(msg.variant) ? msg.variant : 'standard';
           const tc =
@@ -2394,12 +2744,14 @@ async function startServer() {
 
   let duelQueue: { ws: WebSocket; name: string; isGuest: boolean }[] = [];
   const duelMatches = new Map<string, DuelMatch>();
-  const wssPuzzleDuel = new WebSocketServer({ noServer: true });
+  const wssPuzzleDuel = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
   wssPuzzleDuel.on('connection', (ws) => {
     let activeDuelId: string | null = null;
+    const allowMessage = createSocketRateLimiter(30, 10_000);
 
     ws.on('message', (raw) => {
+      if (!allowMessage()) return;
       try {
         const msg = JSON.parse(raw.toString()) as {
           type?: string;
@@ -2540,8 +2892,143 @@ async function startServer() {
     });
   });
 
-  // ==================== VITE DEV / PROD STATIC ====================
-  const isProd = process.env.NODE_ENV === 'production';
+  // ==================== COACH CLASSROOM LIVE SYNC WEBSOCKET ====================
+  const wssClassroom = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const classroomRooms = new Map<string, Set<WebSocket>>();
+
+  const broadcastClassroomPeers = (roomCode: string) => {
+    const peers = classroomRooms.get(roomCode);
+    if (!peers) return;
+    const payload = JSON.stringify({ type: 'classroom_peers', count: peers.size });
+    for (const client of peers) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  };
+
+  function sanitizeClassroomSync(
+    raw: Record<string, unknown>,
+    roomCode: string
+  ): Record<string, unknown> | null {
+    if (raw.type !== 'classroom_sync') return null;
+    const ply =
+      typeof raw.ply === 'number' && Number.isInteger(raw.ply) && raw.ply >= 0 && raw.ply <= 500
+        ? raw.ply
+        : 0;
+    const locked = typeof raw.locked === 'boolean' ? raw.locked : false;
+    const chapterTitle =
+      typeof raw.chapterTitle === 'string' ? raw.chapterTitle.slice(0, 120) : 'Chapter';
+    const initialFen = typeof raw.initialFen === 'string' ? raw.initialFen.slice(0, 140) : '';
+    const variant =
+      typeof raw.variant === 'string' && VALID_VARIANTS.has(raw.variant)
+        ? raw.variant
+        : 'standard';
+    const moves = Array.isArray(raw.moves) ? raw.moves.slice(0, 400) : [];
+    const fens = Array.isArray(raw.fens)
+      ? raw.fens
+          .filter((f): f is string => typeof f === 'string')
+          .slice(0, 401)
+          .map((f) => f.slice(0, 140))
+      : [];
+    const annotations =
+      raw.annotations && typeof raw.annotations === 'object' && !Array.isArray(raw.annotations)
+        ? raw.annotations
+        : {};
+    const comments =
+      raw.comments && typeof raw.comments === 'object' && !Array.isArray(raw.comments)
+        ? raw.comments
+        : {};
+    const nags =
+      raw.nags && typeof raw.nags === 'object' && !Array.isArray(raw.nags) ? raw.nags : {};
+
+    return {
+      type: 'classroom_sync',
+      room: roomCode,
+      ply,
+      locked,
+      chapterTitle,
+      initialFen,
+      variant,
+      moves,
+      fens,
+      annotations,
+      comments,
+      nags,
+    };
+  }
+
+  wssClassroom.on('connection', (ws, req) => {
+    const url = new URL(req.url || '/', 'http://localhost');
+    const rawRoom = (url.searchParams.get('room') || 'caissa-room').trim().slice(0, 48);
+    const roomCode = /^[A-Za-z0-9_-]{2,48}$/.test(rawRoom) ? rawRoom : 'caissa-room';
+    const allowMessage = createSocketRateLimiter(30, 5_000);
+
+    let peers = classroomRooms.get(roomCode);
+    if (!peers) {
+      if (classroomRooms.size >= 200) {
+        ws.close(1013, 'Classroom capacity reached');
+        return;
+      }
+      peers = new Set<WebSocket>();
+      classroomRooms.set(roomCode, peers);
+    }
+    if (peers.size >= 50) {
+      ws.close(1013, 'Classroom room full');
+      return;
+    }
+    peers.add(ws);
+    broadcastClassroomPeers(roomCode);
+
+    ws.on('message', (raw) => {
+      if (!allowMessage()) return;
+      try {
+        const parsed = JSON.parse(raw.toString()) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        const clean = sanitizeClassroomSync(parsed, roomCode);
+        if (!clean) return;
+        const msgStr = JSON.stringify(clean);
+        const roomPeers = classroomRooms.get(roomCode);
+        if (!roomPeers) return;
+        for (const client of roomPeers) {
+          if (client !== ws && client.readyState === WebSocket.OPEN) {
+            client.send(msgStr);
+          }
+        }
+      } catch {
+        // Ignore malformed payloads
+      }
+    });
+
+    ws.on('close', () => {
+      const roomPeers = classroomRooms.get(roomCode);
+      if (!roomPeers) return;
+      roomPeers.delete(ws);
+      if (roomPeers.size === 0) {
+        classroomRooms.delete(roomCode);
+      } else {
+        broadcastClassroomPeers(roomCode);
+      }
+    });
+  });
+
+  // ==================== VITE DEV / PROD STATIC & ERROR HANDLING ====================
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    if (req.path.startsWith('/api/')) {
+      res.status(500).json({ error: 'Internal server error.' });
+      return;
+    }
+    next(err);
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -2551,7 +3038,7 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { dotfiles: 'deny', index: 'index.html' }));
     app.get('*', (req: Request, res: Response, next: NextFunction) => {
       if (req.path.startsWith('/api/')) {
         next();
@@ -2561,10 +3048,42 @@ async function startServer() {
     });
   }
 
+  function isValidWebSocketOrigin(request: http.IncomingMessage): boolean {
+    const originHeader = request.headers.origin;
+    if (!originHeader) return true;
+    try {
+      const originUrl = new URL(originHeader);
+      const rawHost =
+        (typeof request.headers['x-forwarded-host'] === 'string'
+          ? request.headers['x-forwarded-host'].split(',')[0].trim()
+          : '') ||
+        request.headers.host ||
+        '';
+      if (!rawHost) return false;
+      const expectedHost = rawHost.toLowerCase();
+      if (originUrl.host.toLowerCase() === expectedHost) return true;
+      const expectedHostname = expectedHost.split(':')[0];
+      if (
+        (expectedHostname === 'localhost' || expectedHostname === '127.0.0.1') &&
+        (originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1')
+      ) {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   const httpServer = http.createServer(app);
   httpServer.on('upgrade', (request, socket, head) => {
     try {
-      const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+      if (!isValidWebSocketOrigin(request)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const url = new URL(request.url || '/', 'http://localhost');
       if (url.pathname === '/ws/tournaments-chat') {
         wssTournamentChat.handleUpgrade(request, socket, head, (ws) => {
           wssTournamentChat.emit('connection', ws, request);
@@ -2576,6 +3095,10 @@ async function startServer() {
       } else if (url.pathname === '/ws/puzzle-duel') {
         wssPuzzleDuel.handleUpgrade(request, socket, head, (ws) => {
           wssPuzzleDuel.emit('connection', ws, request);
+        });
+      } else if (url.pathname === '/ws/classroom') {
+        wssClassroom.handleUpgrade(request, socket, head, (ws) => {
+          wssClassroom.emit('connection', ws, request);
         });
       } else {
         socket.destroy();

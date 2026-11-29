@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   BgThemeId,
+  BoardBorderId,
   BoardThemeId,
   LanguageCode,
   MoveMethodId,
@@ -12,20 +13,25 @@ import { LANGUAGES } from '../data/i18n';
 import { BOARD_THEMES } from './ChessBoard';
 import { ChessPiece } from './ChessPiece';
 import { soundFX } from '../utils/sound';
-import { Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { Lock, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
 
 interface PreferencesModalProps {
   open: boolean;
   onClose: () => void;
   prefs: UserPreferences;
   onChange: (next: UserPreferences) => void;
+  unlockedCosmetics?: string[];
 }
 
-const PIECE_SETS: { id: PieceSetId; label: string }[] = [
+const PIECE_SETS: { id: PieceSetId; label: string; shopId?: string }[] = [
   { id: 'classic', label: 'Classic Staunton' },
   { id: 'neo', label: 'Neo Slate' },
   { id: 'alpha', label: 'Warm Alpha' },
   { id: 'minimal', label: 'Minimalist' },
+  { id: 'neon', label: 'Neon Cyber', shopId: 'piece-neon' },
+  { id: 'pixel', label: 'Pixel 8-Bit', shopId: 'piece-pixel' },
+  { id: 'marble', label: 'Marble Stone', shopId: 'piece-marble' },
+  { id: 'obsidian', label: 'Obsidian Gold', shopId: 'piece-obsidian' },
 ];
 
 const BG_THEMES: { id: BgThemeId; label: string }[] = [
@@ -40,6 +46,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   onClose,
   prefs,
   onChange,
+  unlockedCosmetics = [],
 }) => {
   if (!open) return null;
 
@@ -152,29 +159,74 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
         {/* Custom Piece Sets */}
         <div>
           <label className="block text-xs font-semibold text-stone-700 dark:text-zinc-300 mb-2">
-            Piece Set
+            Piece Set (Unlock extra sets in the Trophy &amp; Coin Shop)
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            {PIECE_SETS.map((ps) => (
-              <button
-                key={ps.id}
-                type="button"
-                onClick={() => update({ pieceSet: ps.id })}
-                className={`p-3 rounded-lg border flex flex-col items-center gap-1.5 transition-colors ${
-                  prefs.pieceSet === ps.id
-                    ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30'
-                    : 'border-stone-200 dark:border-zinc-800 hover:bg-stone-50 dark:hover:bg-zinc-800'
-                }`}
-              >
-                <div className="flex items-center gap-1">
-                  <ChessPiece color="w" type="n" pieceSet={ps.id} className="w-7 h-7" />
-                  <ChessPiece color="b" type="q" pieceSet={ps.id} className="w-7 h-7" />
-                </div>
-                <span className="text-xs font-medium text-stone-800 dark:text-zinc-200">
-                  {ps.label}
-                </span>
-              </button>
-            ))}
+            {PIECE_SETS.map((ps) => {
+              const locked = !!ps.shopId && !unlockedCosmetics.includes(ps.shopId);
+              return (
+                <button
+                  key={ps.id}
+                  type="button"
+                  disabled={locked}
+                  onClick={() => update({ pieceSet: ps.id })}
+                  className={`p-3 rounded-lg border flex flex-col items-center gap-1.5 transition-colors relative ${
+                    locked
+                      ? 'opacity-55 cursor-not-allowed border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-950'
+                      : prefs.pieceSet === ps.id
+                      ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30'
+                      : 'border-stone-200 dark:border-zinc-800 hover:bg-stone-50 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  {locked && (
+                    <span className="absolute top-1.5 right-1.5 text-stone-400" title="Unlock in Trophy Shop">
+                      <Lock className="w-3 h-3" />
+                    </span>
+                  )}
+                  <div className="flex items-center gap-1">
+                    <ChessPiece color="w" type="n" pieceSet={ps.id} className="w-7 h-7" />
+                    <ChessPiece color="b" type="q" pieceSet={ps.id} className="w-7 h-7" />
+                  </div>
+                  <span className="text-xs font-medium text-stone-800 dark:text-zinc-200">
+                    {ps.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Board Border Frame */}
+        <div>
+          <label className="block text-xs font-semibold text-stone-700 dark:text-zinc-300 mb-1.5">
+            Board Border Frame
+          </label>
+          <div className="flex gap-2">
+            {([
+              { id: 'classic', label: 'Classic Border' },
+              { id: 'gold-trim', label: 'Championship Gold', shopId: 'border-gold-trim' },
+              { id: 'neon-glow', label: 'Cyber Neon Glow', shopId: 'border-neon-glow' },
+            ] as { id: BoardBorderId; label: string; shopId?: string }[]).map((b) => {
+              const locked = !!b.shopId && !unlockedCosmetics.includes(b.shopId);
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  disabled={locked}
+                  onClick={() => update({ boardBorder: b.id })}
+                  className={`flex-1 py-1.5 px-2.5 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                    locked
+                      ? 'opacity-50 cursor-not-allowed border-stone-200 dark:border-zinc-800'
+                      : (prefs.boardBorder || 'classic') === b.id
+                      ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                      : 'border-stone-200 dark:border-zinc-800'
+                  }`}
+                >
+                  {locked && <Lock className="w-3 h-3" />}
+                  {b.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -386,6 +438,19 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
             Move Confirmation
           </label>
 
+          <label
+            className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer"
+            title="Queue moves while your opponent thinks (Chess.com style). Right-click board to cancel."
+          >
+            <input
+              type="checkbox"
+              checked={prefs.premoveEnabled !== false}
+              onChange={(e) => update({ premoveEnabled: e.target.checked })}
+              className="accent-emerald-600"
+            />
+            Enable Premoves (Chess.com Style)
+          </label>
+
           <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
             <input
               type="checkbox"
@@ -394,6 +459,56 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
               className="accent-emerald-600"
             />
             Show Player Ratings
+          </label>
+
+          <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={prefs.boardFx !== false}
+              onChange={(e) => update({ boardFx: e.target.checked })}
+              className="accent-emerald-600"
+            />
+            Capture &amp; Checkmate FX
+          </label>
+
+          <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={!!prefs.focusMusic}
+              onChange={(e) => update({ focusMusic: e.target.checked })}
+              className="accent-emerald-600"
+            />
+            Adaptive Focus Music
+          </label>
+
+          <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={!!prefs.keyboardCursor}
+              onChange={(e) => update({ keyboardCursor: e.target.checked })}
+              className="accent-emerald-600"
+            />
+            Keyboard Cursor (WASD / Space)
+          </label>
+
+          <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={!!prefs.voiceControl}
+              onChange={(e) => update({ voiceControl: e.target.checked })}
+              className="accent-emerald-600"
+            />
+            Voice Move Commands
+          </label>
+
+          <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={!!prefs.progressiveBlindfold}
+              onChange={(e) => update({ progressiveBlindfold: e.target.checked })}
+              className="accent-emerald-600"
+            />
+            Progressive Blindfold (Move 10+)
           </label>
 
           <label

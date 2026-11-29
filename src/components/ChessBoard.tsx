@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BoardAnnotation,
+  BoardBorderId,
   BoardState,
   BoardThemeId,
   Move,
@@ -144,6 +145,18 @@ interface ChessBoardProps {
   awaitingDuckPlacement?: boolean;
   onDuckPlace?: (sq: string) => void;
   restrictedPieceType?: PieceType | null;
+  boardBorder?: BoardBorderId;
+  moveBadge?: { sq: string; symbol: '!!' | '!' | '!?' | '?' | '??' } | null;
+  controlHeatmap?: number[][] | null;
+  hangingSquares?: Set<string> | null;
+  keyboardCursorEnabled?: boolean;
+  mysteryEnemyColor?: PieceColor | null;
+  revealedSquares?: Set<string> | null;
+  portalSquares?: string[];
+  frozenSquares?: Set<string> | null;
+  shieldedSquares?: Set<string> | null;
+  onSquareCustomAction?: (sq: string) => boolean;
+  boardFx?: boolean;
 }
 
 export const ChessBoard: React.FC<ChessBoardProps> = ({
@@ -178,9 +191,22 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   awaitingDuckPlacement = false,
   onDuckPlace,
   restrictedPieceType = null,
+  boardBorder = 'classic',
+  moveBadge = null,
+  controlHeatmap = null,
+  hangingSquares = null,
+  keyboardCursorEnabled = false,
+  mysteryEnemyColor = null,
+  revealedSquares = null,
+  portalSquares = [],
+  frozenSquares = null,
+  shieldedSquares = null,
+  onSquareCustomAction,
+  boardFx = false,
 }) => {
   const [selectedSq, setSelectedSq] = useState<[number, number] | null>(null);
   const [selectedDrop, setSelectedDrop] = useState<Exclude<PieceType, 'k'> | null>(null);
+  const [cursorSq, setCursorSq] = useState<[number, number] | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{ move: Move; san: string } | null>(null);
   const [pendingPromo, setPendingPromo] = useState<{
     from: [number, number];
@@ -237,6 +263,125 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     return premove ? [premove] : [];
   }, [premoveQueue, premove]);
 
+  const getPremoveTargets = (
+    board: (typeof state.board),
+    r: number,
+    c: number,
+    color: PieceColor
+  ): [number, number][] => {
+    const p = board[r]?.[c];
+    if (!p || p.color !== color) return [];
+    const targets: [number, number][] = [];
+    const pushIfInBounds = (nr: number, nc: number) => {
+      if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8 && (nr !== r || nc !== c)) {
+        targets.push([nr, nc]);
+      }
+    };
+    const addRays = (dirs: [number, number][]) => {
+      for (const [dr, dc] of dirs) {
+        for (let step = 1; step < 8; step++) {
+          const nr = r + dr * step;
+          const nc = c + dc * step;
+          if (nr < 0 || nr >= 8 || nc < 0 || nc >= 8) break;
+          targets.push([nr, nc]);
+        }
+      }
+    };
+
+    switch (p.type) {
+      case 'p': {
+        const dir = color === 'w' ? -1 : 1;
+        const startRow = color === 'w' ? 6 : 1;
+        pushIfInBounds(r + dir, c);
+        if (r === startRow) pushIfInBounds(r + 2 * dir, c);
+        pushIfInBounds(r + dir, c - 1);
+        pushIfInBounds(r + dir, c + 1);
+        break;
+      }
+      case 'n': {
+        for (const [dr, dc] of [
+          [-2, -1],
+          [-2, 1],
+          [-1, -2],
+          [-1, 2],
+          [1, -2],
+          [1, 2],
+          [2, -1],
+          [2, 1],
+        ]) {
+          pushIfInBounds(r + dr, c + dc);
+        }
+        break;
+      }
+      case 'b':
+        addRays([
+          [-1, -1],
+          [-1, 1],
+          [1, -1],
+          [1, 1],
+        ]);
+        break;
+      case 'r':
+        addRays([
+          [-1, 0],
+          [1, 0],
+          [0, -1],
+          [0, 1],
+        ]);
+        break;
+      case 'q':
+        addRays([
+          [-1, -1],
+          [-1, 1],
+          [1, -1],
+          [1, 1],
+          [-1, 0],
+          [1, 0],
+          [0, -1],
+          [0, 1],
+        ]);
+        break;
+      case 'k': {
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr !== 0 || dc !== 0) pushIfInBounds(r + dr, c + dc);
+          }
+        }
+        const homeRank = color === 'w' ? 7 : 0;
+        if (r === homeRank && c === 4) {
+          pushIfInBounds(homeRank, 2);
+          pushIfInBounds(homeRank, 6);
+        }
+        break;
+      }
+    }
+    return targets;
+  };
+
+  const { premoveBoard, premoveLandedCoords } = useMemo(() => {
+    if (!canPremoveNow || effectivePremoveQueue.length === 0) {
+      return { premoveBoard: state.board, premoveLandedCoords: new Set<string>() };
+    }
+    const copy = state.board.map((row) => row.map((cell) => (cell ? { ...cell } : null)));
+    const landed = new Set<string>();
+    for (const pq of effectivePremoveQueue) {
+      const [fr, fc] = pq.from;
+      const [tr, tc] = pq.to;
+      const moving = copy[fr]?.[fc];
+      if (!moving) continue;
+      copy[fr][fc] = null;
+      const isBackRankPromo = moving.type === 'p' && (tr === 0 || tr === 7);
+      copy[tr][tc] = isBackRankPromo ? { ...moving, type: 'q' } : { ...moving };
+      landed.add(`${tr},${tc}`);
+    }
+    return { premoveBoard: copy, premoveLandedCoords: landed };
+  }, [canPremoveNow, effectivePremoveQueue, state.board]);
+
+  const premoveTargetsFromSelected = useMemo(() => {
+    if (!canPremoveNow || !selectedSq) return [];
+    return getPremoveTargets(premoveBoard, selectedSq[0], selectedSq[1], allowedColor);
+  }, [canPremoveNow, selectedSq, allowedColor, premoveBoard]);
+
   const queuePremove = (item: QueuedPremove) => {
     if (onPremoveQueueChange) {
       onPremoveQueueChange([...effectivePremoveQueue.slice(-4), item]);
@@ -282,8 +427,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const handleSquareClick = (r: number, c: number) => {
     if (!interactive) return;
+    const sq = coordToSq(r, c);
+    if (onSquareCustomAction && onSquareCustomAction(sq)) {
+      return;
+    }
     if (awaitingDuckPlacement && onDuckPlace) {
-      const sq = coordToSq(r, c);
       if (!state.board[r][c] && sq !== duckSquare) {
         onDuckPlace(sq);
       }
@@ -292,23 +440,31 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     if (moveMethod === 'drag') return;
     if (pendingConfirm) return;
 
-    // Handle Premove Selection when waiting for opponent
+    // Handle Chess.com-style Premove Selection when waiting for opponent
     if (canPremoveNow) {
-      const piece = state.board[r][c];
+      const piece = premoveBoard[r][c];
       if (selectedSq) {
         if (selectedSq[0] === r && selectedSq[1] === c) {
           setSelectedSq(null);
-          clearPremoves();
           return;
         }
-        queuePremove({ from: selectedSq, to: [r, c] });
+        const isReachableTarget = premoveTargetsFromSelected.some(
+          ([tr, tc]) => tr === r && tc === c
+        );
+        if (isReachableTarget) {
+          queuePremove({ from: selectedSq, to: [r, c] });
+          setSelectedSq(null);
+          return;
+        }
+        if (piece && piece.color === allowedColor) {
+          setSelectedSq([r, c]);
+          return;
+        }
         setSelectedSq(null);
+        clearPremoves();
         return;
       }
-      const queuedFromHere = effectivePremoveQueue.some(
-        (pq) => pq.to[0] === r && pq.to[1] === c
-      );
-      if ((piece && piece.color === allowedColor) || queuedFromHere) {
+      if (piece && piece.color === allowedColor) {
         setSelectedSq([r, c]);
       } else {
         clearPremoves();
@@ -363,7 +519,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       e.preventDefault();
       return;
     }
-    const p = state.board[r][c];
+    const p = canPremoveNow ? premoveBoard[r][c] : state.board[r][c];
     if (canPremoveNow) {
       if (!p || p.color !== allowedColor) {
         e.preventDefault();
@@ -394,7 +550,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     if (canPremoveNow) {
       const [fr, fc] = raw.split(',').map((n) => parseInt(n, 10));
       if (!isNaN(fr) && !isNaN(fc) && (fr !== r || fc !== c)) {
-        queuePremove({ from: [fr, fc], to: [r, c] });
+        const validTargets = getPremoveTargets(premoveBoard, fr, fc, allowedColor);
+        if (validTargets.some(([tr, tc]) => tr === r && tc === c)) {
+          queuePremove({ from: [fr, fc], to: [r, c] });
+        }
       }
       setSelectedSq(null);
       return;
@@ -543,12 +702,52 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     );
   };
 
+  useEffect(() => {
+    if (!keyboardCursorEnabled || !interactive) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+      const key = e.key.toLowerCase();
+      if (!['w', 'a', 's', 'd', ' ', 'enter'].includes(key)) return;
+      if (key === ' ' || key === 'enter') {
+        if (cursorSq) {
+          e.preventDefault();
+          handleSquareClick(cursorSq[0], cursorSq[1]);
+        }
+        return;
+      }
+      e.preventDefault();
+      const sign = flipped ? -1 : 1;
+      setCursorSq((prev) => {
+        const [r, c] = prev || [flipped ? 1 : 6, 4];
+        let nr = r;
+        let nc = c;
+        if (key === 'w') nr -= sign;
+        if (key === 's') nr += sign;
+        if (key === 'a') nc -= sign;
+        if (key === 'd') nc += sign;
+        return [Math.max(0, Math.min(7, nr)), Math.max(0, Math.min(7, nc))];
+      });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const borderFrameClass =
+    boardBorder === 'gold-trim'
+      ? 'border-2 border-amber-500/80 ring-2 ring-amber-400/30 shadow-lg'
+      : boardBorder === 'neon-glow'
+      ? 'border-2 border-cyan-400/80 ring-2 ring-cyan-500/30 shadow-[0_0_24px_rgba(34,211,238,0.28)]'
+      : 'border border-stone-300 dark:border-zinc-700 shadow-md';
+
   return (
     <div className={`w-full ${maxWidthClass} flex flex-col gap-1.5 select-none`}>
       {renderPocket(flipped ? 'w' : 'b')}
 
       <div
-        className="relative w-full aspect-square rounded-lg overflow-hidden shadow-md border border-stone-300 dark:border-zinc-700"
+        className={`relative w-full aspect-square rounded-lg overflow-hidden ${borderFrameClass} ${
+          boardFx && checkSq ? 'ring-2 ring-red-500/60' : ''
+        }`}
         onContextMenu={(e) => {
           if (allowAnnotations || canPremoveNow) e.preventDefault();
         }}
@@ -558,12 +757,16 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             displayCols.map((c, vcIdx) => {
               const isLight = (r + c) % 2 === 0;
               const sq = coordToSq(r, c);
-              const piece = state.board[r][c];
+              const piece = canPremoveNow ? premoveBoard[r][c] : state.board[r][c];
+              const isGhostPremovePiece = canPremoveNow && premoveLandedCoords.has(`${r},${c}`);
               const isSelected = selectedSq && selectedSq[0] === r && selectedSq[1] === c;
               const premoveIdx = effectivePremoveQueue.findIndex(
                 (pq) =>
                   (pq.from[0] === r && pq.from[1] === c) ||
                   (pq.to[0] === r && pq.to[1] === c)
+              );
+              const premoveDestStep = effectivePremoveQueue.findIndex(
+                (pq) => pq.to[0] === r && pq.to[1] === c
               );
               const isPremoveSq = premoveIdx >= 0;
               const isLast =
@@ -571,6 +774,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 lastMove &&
                 ((lastMove.from && lastMove.from[0] === r && lastMove.from[1] === c) ||
                   (lastMove.to[0] === r && lastMove.to[1] === c));
+              const isPremoveTarget =
+                highlightLegal &&
+                canPremoveNow &&
+                premoveTargetsFromSelected.some(([tr, tc]) => tr === r && tc === c);
               const isTarget =
                 highlightLegal && movesFromSelected.some((m) => m.to[0] === r && m.to[1] === c);
               const isInCheckSq = checkSq && checkSq[0] === r && checkSq[1] === c;
@@ -581,6 +788,20 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               const isFogHidden = fogVisibleSquares !== null && !fogVisibleSquares.has(sq);
               const isDuckSq = duckSquare === sq;
               const canDropDuckHere = awaitingDuckPlacement && !piece && !isDuckSq;
+              const isCursorSq =
+                keyboardCursorEnabled && cursorSq && cursorSq[0] === r && cursorSq[1] === c;
+              const heatmapVal = controlHeatmap ? controlHeatmap[r]?.[c] ?? 0 : 0;
+              const isHangingSq = hangingSquares ? hangingSquares.has(sq) : false;
+              const isPortalSq = portalSquares.includes(sq);
+              const isFrozenSq = frozenSquares ? frozenSquares.has(sq) : false;
+              const isShieldedSq = shieldedSquares ? shieldedSquares.has(sq) : false;
+              const sqBadge = moveBadge && moveBadge.sq === sq ? moveBadge.symbol : null;
+              const isMysteryHidden =
+                !!piece &&
+                !!mysteryEnemyColor &&
+                piece.color === mysteryEnemyColor &&
+                piece.type !== 'k' &&
+                (!revealedSquares || !revealedSquares.has(sq));
 
               return (
                 <div
@@ -595,6 +816,15 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   }}
                   className="relative flex items-center justify-center cursor-pointer"
                 >
+                  {/* Board Control Heatmap Overlay */}
+                  {controlHeatmap && heatmapVal !== 0 && (
+                    <div
+                      className={`absolute inset-0 pointer-events-none ${
+                        heatmapVal > 0 ? 'bg-emerald-500/28' : 'bg-rose-500/28'
+                      }`}
+                    />
+                  )}
+
                   {/* Last Move tint */}
                   {isLast && !isFogHidden && (
                     <div
@@ -603,14 +833,53 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     />
                   )}
 
-                  {/* Queued Premove tint */}
+                  {/* Chess.com-style crimson Queued Premove tint */}
                   {isPremoveSq && (
-                    <div className="absolute inset-0 bg-sky-500/40 pointer-events-none" />
+                    <div className="absolute inset-0 bg-red-500/45 dark:bg-red-500/50 pointer-events-none" />
+                  )}
+
+                  {/* Step badge when multiple premoves are chained */}
+                  {effectivePremoveQueue.length > 1 && premoveDestStep >= 0 && (
+                    <span className="absolute top-0.5 right-0.5 z-20 px-1 rounded bg-red-700/90 text-white font-mono text-[9px] font-bold leading-tight pointer-events-none">
+                      {premoveDestStep + 1}
+                    </span>
+                  )}
+
+                  {/* Portal Square Glow */}
+                  {isPortalSq && (
+                    <div className="absolute inset-1 rounded-full border-2 border-dashed border-fuchsia-500 bg-fuchsia-500/20 animate-pulse pointer-events-none" />
+                  )}
+
+                  {/* Frozen / Shielded Spell FX */}
+                  {isFrozenSq && (
+                    <div className="absolute inset-0.5 rounded border-2 border-cyan-400 bg-cyan-400/25 pointer-events-none z-15" />
+                  )}
+                  {isShieldedSq && (
+                    <div className="absolute inset-0.5 rounded-full border-2 border-amber-400 bg-amber-400/20 pointer-events-none z-15" />
+                  )}
+
+                  {/* Hanging piece warning ring */}
+                  {isHangingSq && (
+                    <div
+                      className="absolute inset-1 rounded-md border-2 border-rose-500/80 animate-pulse pointer-events-none z-15"
+                      title="Undefended hanging piece!"
+                    />
+                  )}
+
+                  {/* Keyboard cursor indicator */}
+                  {isCursorSq && (
+                    <div className="absolute inset-0.5 ring-2 ring-inset ring-sky-400 bg-sky-400/20 pointer-events-none z-20" />
                   )}
 
                   {/* Selected square tint */}
                   {isSelected && (
-                    <div className="absolute inset-0 bg-emerald-500/40 pointer-events-none" />
+                    <div
+                      className={`absolute inset-0 pointer-events-none ${
+                        canPremoveNow
+                          ? 'bg-red-500/55 ring-2 ring-inset ring-red-300/80'
+                          : 'bg-emerald-500/40'
+                      }`}
+                    />
                   )}
 
                   {/* Duck Placement Prompt */}
@@ -647,6 +916,25 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     />
                   )}
 
+                  {/* Brilliant / Great / Blunder Move Badge */}
+                  {sqBadge && (
+                    <span
+                      className={`absolute top-0.5 right-0.5 z-25 w-5 h-5 rounded-full flex items-center justify-center font-mono text-[10px] font-extrabold text-white shadow-md pointer-events-none ${
+                        sqBadge === '!!'
+                          ? 'bg-cyan-500 ring-2 ring-cyan-200 animate-bounce'
+                          : sqBadge === '!'
+                          ? 'bg-sky-600'
+                          : sqBadge === '!?'
+                          ? 'bg-emerald-600'
+                          : sqBadge === '?'
+                          ? 'bg-amber-500'
+                          : 'bg-red-600'
+                      }`}
+                    >
+                      {sqBadge}
+                    </span>
+                  )}
+
                   {/* Coordinates */}
                   {showCoordinates && vcIdx === 0 && (
                     <span
@@ -673,15 +961,22 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                         !awaitingDuckPlacement &&
                         moveMethod !== 'click' &&
                         !pendingConfirm &&
+                        !isFrozenSq &&
                         (!restrictedPieceType || piece.type === restrictedPieceType) &&
                         (allowedColor === 'both' || allowedColor === state.turn || canPremoveNow)
                       }
                       onDragStart={(e) => handleDragStart(r, c, e)}
                       className={`relative z-10 transition-transform duration-100 active:scale-105 ${
                         pieceScale === 'large' ? 'w-[94%] h-[94%]' : 'w-[86%] h-[86%]'
-                      }`}
+                      } ${isGhostPremovePiece ? 'opacity-80' : ''}`}
                     >
-                      <ChessPiece color={piece.color} type={piece.type} pieceSet={pieceSet} />
+                      {isMysteryHidden ? (
+                        <div className="w-full h-full rounded-full bg-zinc-800/90 border-2 border-zinc-500 flex items-center justify-center text-white font-bold text-sm shadow">
+                          ?
+                        </div>
+                      ) : (
+                        <ChessPiece color={piece.color} type={piece.type} pieceSet={pieceSet} />
+                      )}
                     </div>
                   )}
 
@@ -711,12 +1006,20 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     </div>
                   )}
 
-                  {/* Legal move indicator */}
-                  {isTarget && !piece && !isDuckSq && (
-                    <div className="relative z-20 w-3.5 h-3.5 rounded-full bg-zinc-900/25 pointer-events-none" />
+                  {/* Legal / Premove target indicator */}
+                  {(isTarget || isPremoveTarget) && !piece && !isDuckSq && (
+                    <div
+                      className={`relative z-20 w-3.5 h-3.5 rounded-full pointer-events-none ${
+                        isPremoveTarget ? 'bg-red-600/45' : 'bg-zinc-900/25'
+                      }`}
+                    />
                   )}
-                  {isTarget && piece && (
-                    <div className="absolute inset-1 z-20 rounded-full border-[3.5px] border-zinc-900/30 pointer-events-none" />
+                  {(isTarget || isPremoveTarget) && piece && (
+                    <div
+                      className={`absolute inset-1 z-20 rounded-full border-[3.5px] pointer-events-none ${
+                        isPremoveTarget ? 'border-red-600/55' : 'border-zinc-900/30'
+                      }`}
+                    />
                   )}
                 </div>
               );

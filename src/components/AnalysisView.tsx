@@ -16,6 +16,7 @@ import {
 } from '../types/chess';
 import { getPlanLimits, normalizeQuotaUsage, PLAN_CATALOG } from '../data/plans';
 import {
+  coordToSq,
   createInitialState,
   exportPgn,
   makeMove,
@@ -28,7 +29,9 @@ import {
 import {
   analyzeGameMoves,
   analyzePositionMultiPv,
+  computeBoardControlHeatmap,
   EngineLine,
+  findHangingSquares,
   findThreatLine,
   formatEval,
   probeTablebase,
@@ -61,6 +64,8 @@ import {
   Cpu,
   Download,
   Eraser,
+  Film,
+  Flame,
   GitBranch,
   GraduationCap,
   Lightbulb,
@@ -149,7 +154,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
 
   // Engine state
   const [engineEnabled, setEngineEnabled] = useState(true);
-  const [engineDepth, setEngineDepth] = useState(3);
+  const [engineDepth, setEngineDepth] = useState(4);
   const [multiPvCount, setMultiPvCount] = useState(3);
   const [showBestArrow, setShowBestArrow] = useState(true);
   const [showThreat, setShowThreat] = useState(false);
@@ -170,6 +175,10 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [mistakeIndex, setMistakeIndex] = useState(0);
   const [mistakeFeedback, setMistakeFeedback] = useState<string | null>(null);
   const [analysisQuotaError, setAnalysisQuotaError] = useState<string | null>(null);
+  const [showControlHeatmap, setShowControlHeatmap] = useState(false);
+  const [showReplayCard, setShowReplayCard] = useState(false);
+  const [replayCardPly, setReplayCardPly] = useState(0);
+  const [replayCardPlaying, setReplayCardPlaying] = useState(true);
 
   const liveWorkerRef = useRef<Worker | null>(null);
   const reviewWorkerRef = useRef<Worker | null>(null);
@@ -247,6 +256,14 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     const branches = subVariations[activeVariation.basePly] || [];
     return branches.find((b) => b.id === activeVariation.id) || null;
   }, [activeVariation, subVariations]);
+
+  useEffect(() => {
+    if (!showReplayCard || !replayCardPlaying || moves.length === 0) return;
+    const id = window.setInterval(() => {
+      setReplayCardPly((p) => (p >= moves.length ? 0 : p + 1));
+    }, 650);
+    return () => window.clearInterval(id);
+  }, [showReplayCard, replayCardPlaying, moves.length]);
 
   const currentFen = useMemo(() => {
     if (activeVariation && activeVarBranch) {
@@ -808,8 +825,9 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const gameStory = useMemo(() => {
     if (!reviewData || reviewData.analyzed.length === 0) return null;
     const brilliantOrBest = reviewData.analyzed.filter(
-      (m) => m.classification === 'Best' || m.classification === 'Great'
+      (m) => m.classification === 'Brilliant' || m.classification === 'Best' || m.classification === 'Great'
     ).length;
+    const brilliantCount = reviewData.analyzed.filter((m) => m.classification === 'Brilliant').length;
     const blunderOrMistake = reviewData.analyzed.filter(
       (m) => m.classification === 'Blunder' || m.classification === 'Mistake'
     ).length;
@@ -817,6 +835,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     const headlineOpening = detectOpeningFromMoves(moves.slice(0, 12).map((m) => m.san || ''));
     return {
       brilliantOrBest,
+      brilliantCount,
       blunderOrMistake,
       worstMove,
       headlineOpening,
@@ -1029,6 +1048,19 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
           >
             {shareCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Share2 className="w-3.5 h-3.5" />}
             {shareCopied ? 'Link Copied' : 'Share Position'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setReplayCardPly(0);
+              setReplayCardPlaying(true);
+              setShowReplayCard(true);
+            }}
+            disabled={moves.length === 0}
+            className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800 flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <Film className="w-3.5 h-3.5 text-amber-500" />
+            Replay Card
           </button>
           <button
             type="button"
@@ -1335,6 +1367,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                 flipped={flipped}
                 interactive
                 boardTheme={prefs.boardTheme}
+                boardBorder={prefs.boardBorder}
                 pieceSet={prefs.pieceSet}
                 showCoordinates={prefs.showCoordinates}
                 highlightLegal={prefs.highlightLegalMoves}
@@ -1342,6 +1375,30 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                 pieceScale={prefs.pieceScale || 'normal'}
                 autoQueen={prefs.autoQueen}
                 moveMethod={prefs.moveMethod}
+                keyboardCursorEnabled={prefs.keyboardCursor}
+                boardFx={prefs.boardFx !== false}
+                controlHeatmap={showControlHeatmap ? computeBoardControlHeatmap(currentState) : undefined}
+                hangingSquares={showControlHeatmap ? findHangingSquares(currentState) : undefined}
+                moveBadge={(() => {
+                  if (activeVariation || ply <= 0 || !reviewData) return null;
+                  const rev = reviewData.analyzed[ply - 1];
+                  const mv = moves[ply - 1];
+                  if (!rev || !mv) return null;
+                  const symbol: '!!' | '!' | '!?' | '?' | '??' | null =
+                    rev.classification === 'Brilliant'
+                      ? '!!'
+                      : rev.classification === 'Best' || rev.classification === 'Great'
+                      ? '!'
+                      : rev.classification === 'Inaccuracy'
+                      ? '!?'
+                      : rev.classification === 'Mistake'
+                      ? '?'
+                      : rev.classification === 'Blunder'
+                      ? '??'
+                      : null;
+                  if (!symbol) return null;
+                  return { sq: coordToSq(mv.to[0], mv.to[1]), symbol };
+                })()}
                 suggestedArrows={bestArrow}
                 annotations={boardAnnotations}
                 onUpdateAnnotations={setBoardAnnotations}
@@ -1553,6 +1610,19 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                         <ShieldAlert className="w-3.5 h-3.5" />
                         Threat
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowControlHeatmap((v) => !v)}
+                        title="Toggle square control & hanging-piece heatmap"
+                        className={`px-2 py-1 rounded border text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                          showControlHeatmap
+                            ? 'border-amber-500/60 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                            : 'border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-400 hover:bg-stone-50 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        <Flame className="w-3.5 h-3.5" />
+                        Control &amp; Threats
+                      </button>
                       {(boardAnnotations.arrows.length > 0 || boardAnnotations.squares.length > 0) && (
                         <button
                           type="button"
@@ -1590,6 +1660,8 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       >
                         <option value={2}>Depth 2</option>
                         <option value={3}>Depth 3</option>
+                        <option value={4}>Depth 4</option>
+                        <option value={5}>Depth 5</option>
                       </select>
                       <button
                         type="button"
@@ -2008,9 +2080,9 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                         const rev = reviewData?.analyzed[idx];
                         const branchesAtPly = subVariations[idx] || [];
                         const glyph =
-                          rev?.classification === 'Best'
+                          rev?.classification === 'Brilliant'
                             ? '!!'
-                            : rev?.classification === 'Great'
+                            : rev?.classification === 'Best' || rev?.classification === 'Great'
                             ? '!'
                             : rev?.classification === 'Inaccuracy'
                             ? '?!'
@@ -2103,7 +2175,9 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                               {rev && (
                                 <span
                                   className={`text-[11px] font-sans ${
-                                    rev.classification === 'Blunder'
+                                    rev.classification === 'Brilliant'
+                                      ? 'text-cyan-600 dark:text-cyan-400 font-bold'
+                                      : rev.classification === 'Blunder'
                                       ? 'text-red-600 dark:text-red-400 font-semibold'
                                       : rev.classification === 'Mistake'
                                       ? 'text-amber-600 dark:text-amber-400 font-semibold'
@@ -2584,6 +2658,104 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                 className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
               >
                 Import into Analysis
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Animated Replay Card Modal */}
+      {showReplayCard && moves.length > 0 && (
+        <div className="fixed inset-0 z-50 bg-zinc-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-zinc-900 border border-zinc-700 rounded-2xl p-5 space-y-4 shadow-2xl text-zinc-100">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[11px] uppercase tracking-wider text-emerald-400 font-bold">
+                  Caissa Replay Card
+                </div>
+                <h3 className="text-sm font-bold truncate">
+                  {openingDetected.eco} · {openingDetected.name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReplayCard(false)}
+                className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex justify-center">
+              <div className="w-full max-w-[300px]">
+                <ChessBoard
+                  state={parseFen(fens[Math.min(replayCardPly, fens.length - 1)] || initialFen, variant)}
+                  onMove={() => {}}
+                  interactive={false}
+                  boardTheme={prefs.boardTheme}
+                  boardBorder={prefs.boardBorder}
+                  pieceSet={prefs.pieceSet}
+                  showCoordinates={false}
+                  lastMove={
+                    replayCardPly > 0 && moves[replayCardPly - 1]
+                      ? { from: moves[replayCardPly - 1].from, to: moves[replayCardPly - 1].to }
+                      : null
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 font-mono">
+              <span>
+                Move {Math.ceil(replayCardPly / 2)} / {Math.ceil(moves.length / 2)}
+              </span>
+              {reviewData ? (
+                <span className="text-emerald-400">
+                  W {reviewData.accuracy.w}% · B {reviewData.accuracy.b}%
+                </span>
+              ) : (
+                <span className="text-zinc-400">{moves.length} plies</span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setReplayCardPlaying((p) => !p)}
+                className="px-3 py-1.5 rounded-lg border border-zinc-700 hover:bg-zinc-800 text-xs font-semibold flex items-center gap-1.5"
+              >
+                {replayCardPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                {replayCardPlaying ? 'Pause' : 'Play'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const escapeHtml = (s: string) =>
+                    s
+                      .replace(/&/g, '&amp;')
+                      .replace(/</g, '&lt;')
+                      .replace(/>/g, '&gt;')
+                      .replace(/"/g, '&quot;')
+                      .replace(/'/g, '&#39;');
+                  const safeName = escapeHtml(openingDetected.name);
+                  const safeEco = escapeHtml(openingDetected.eco);
+                  const safeMeta = escapeHtml(
+                    reviewData ? `W ${reviewData.accuracy.w}% · B ${reviewData.accuracy.b}%` : `${moves.length} plies`
+                  );
+                  const safeFensJson = JSON.stringify(fens).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+                  const payload = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Caissa Replay Card - ${safeName}</title><style>body{margin:0;background:#09090b;color:#f4f4f5;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh}.card{background:#18181b;border:1px solid #3f3f46;border-radius:16px;padding:24px;max-width:420px;width:92%}.title{color:#34d399;font-size:12px;font-weight:700;text-transform:uppercase}.h1{font-size:18px;font-weight:700;margin:4px 0 12px}.board{display:grid;grid-template-columns:repeat(8,1fr);border:2px solid #52525b;aspect-ratio:1;margin:12px 0}.sq{display:flex;align-items:center;justify-content:center;font-size:22px}.l{background:#eeeed2;color:#111}.d{background:#769656;color:#111}.meta{display:flex;justify-content:space-between;font-family:monospace;font-size:12px;color:#a1a1aa}</style></head><body><div class="card"><div class="title">Caissa Chess Animated Replay Card</div><div class="h1">${safeEco} · ${safeName}</div><div id="b" class="board"></div><div class="meta"><span id="m">Move 0</span><span>${safeMeta}</span></div></div><script>const fens=${safeFensJson};const map={P:'♙',N:'♘',B:'♗',R:'♖',Q:'♕',K:'♔',p:'♟',n:'♞',b:'♝',r:'♜',q:'♛',k:'♚'};let i=0;function draw(){const p=fens[i].split(' ')[0].split('/');const el=document.getElementById('b');el.innerHTML='';for(let r=0;r<8;r++){let c=0;for(const ch of p[r]){if(/\\d/.test(ch)){for(let k=0;k<+ch;k++){const d=document.createElement('div');d.className='sq '+((r+c)%2===0?'l':'d');el.appendChild(d);c++;}}else{const d=document.createElement('div');d.className='sq '+((r+c)%2===0?'l':'d');d.textContent=map[ch]||'';el.appendChild(d);c++;}}}document.getElementById('m').textContent='Ply '+i+' / '+(fens.length-1);}draw();setInterval(()=>{i=(i+1)%fens.length;draw();},700);</script></body></html>`;
+                  const blob = new Blob([payload], { type: 'text/html' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `caissa-replay-card-${Date.now()}.html`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="flex-1 py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Animated Card (.html)
               </button>
             </div>
           </div>

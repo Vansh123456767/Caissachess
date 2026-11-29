@@ -35,6 +35,7 @@ import { PreferencesModal } from './components/PreferencesModal';
 import { AuthModal } from './components/AuthModal';
 import { PlansModal } from './components/PlansModal';
 import { ProfileRewardsModal } from './components/ProfileRewardsModal';
+import { DailyGoalsCard } from './components/DailyGoalsCard';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
   applyProgressionEvent,
@@ -46,6 +47,7 @@ import {
 import { soundFX } from './utils/sound';
 import {
   Award,
+  Coins,
   Crown,
   Flame,
   Keyboard,
@@ -68,13 +70,21 @@ const DEFAULT_PREFS: UserPreferences = {
   soundEnabled: true,
   soundTheme: 'standard',
   voiceEnabled: false,
+  voiceControl: false,
+  focusMusic: false,
   showCoordinates: true,
   highlightLegalMoves: true,
   showLastMove: true,
   blindfoldPieces: false,
+  progressiveBlindfold: false,
+  boardFx: true,
+  keyboardCursor: false,
+  boardBorder: 'classic',
+  equippedFrame: 'none',
   pieceScale: 'normal',
   autoQueen: false,
   confirmMove: false,
+  premoveEnabled: true,
   moveMethod: 'both',
   showRatings: true,
   isBot: false,
@@ -765,6 +775,7 @@ export default function App() {
     root.dir = langObj?.dir || 'ltr';
     soundFX.enabled = prefs.soundEnabled;
     soundFX.theme = prefs.soundTheme || 'standard';
+    soundFX.setFocusMusic(Boolean(prefs.focusMusic), false);
 
     try {
       localStorage.setItem('caissa_prefs_v1', JSON.stringify(prefs));
@@ -948,12 +959,20 @@ export default function App() {
           <div className="shrink-0 flex items-center gap-2">
             {authUser ? (() => {
               const activeMilestone = getStreakMilestoneReward(dailyStreak);
+              const frameClasses: Record<string, string> = {
+                none: '',
+                'emerald-crown': 'ring-2 ring-emerald-400 dark:ring-emerald-500 shadow-xs',
+                'amber-flame': 'ring-2 ring-amber-400 dark:ring-amber-500 shadow-xs',
+                'royal-gold': 'ring-2 ring-yellow-400 dark:ring-yellow-500 shadow-xs',
+                'cyber-pulse': 'ring-2 ring-cyan-400 dark:ring-cyan-400 shadow-xs',
+              };
+              const activeFrameRing = frameClasses[progression.equippedFrame || 'none'] || '';
               return (
                 <>
                   <button
                     type="button"
                     onClick={() => openAuthModal('login')}
-                    className="px-3 py-1.5 rounded-lg border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+                    className={`px-3 py-1.5 rounded-lg border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${activeFrameRing}`}
                   >
                     <User className="w-3.5 h-3.5" />
                     <span>{authUser.username}</span>
@@ -1017,12 +1036,16 @@ export default function App() {
               type="button"
               onClick={() => setRewardsModalOpen(true)}
               className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
-              title="Quests, XP Level, Streak Shields & Trophies"
+              title="Quests, XP Level, Caissa Coins, Shop & Trophies"
             >
               <Trophy className="w-3.5 h-3.5 text-amber-500" />
               <span className="font-mono">Lv.{getLevelFromXp(progression.xp).level}</span>
+              <span className="flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-mono">
+                <Coins className="w-3 h-3" />
+                {progression.coins}
+              </span>
               {progression.streakShields > 0 && (
-                <span className="flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-mono">
+                <span className="flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-mono">
                   <Shield className="w-3 h-3" />
                   {progression.streakShields}
                 </span>
@@ -1044,6 +1067,23 @@ export default function App() {
 
       {/* Main Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+        <DailyGoalsCard
+          progression={progression}
+          onOpenRewards={() => setRewardsModalOpen(true)}
+          onNavigateGoal={(questId) => {
+            if (questId === 'q-puzzles') {
+              setActiveTab('puzzles');
+            } else if (questId === 'q-analyze') {
+              setAnalysisSection('tools');
+              setActiveTab('analysis');
+            } else if (questId === 'q-variant') {
+              setPlayPayload({ variant: 'crazyhouse', fen: null, key: Date.now() });
+              setActiveTab('play');
+            } else {
+              setActiveTab('play');
+            }
+          }}
+        />
         {activeTab === 'play' && (
           <PlayView
             key={playPayload.key}
@@ -1077,6 +1117,15 @@ export default function App() {
                 })
               );
             }}
+            onArcadeReward={(xp, coins) =>
+              setProgression((prev) =>
+                applyProgressionEvent(prev, {
+                  type: 'arcade_clear',
+                  xp,
+                  coins,
+                })
+              )
+            }
             onApplyRatingDelta={handleApplyRatingDelta}
             onSendToAnalysis={handleOpenAnalysis}
           />
@@ -1158,6 +1207,15 @@ export default function App() {
                 applyProgressionEvent(prev, { type: 'puzzle_solved' })
               )
             }
+            onRewardXpCoins={(xp, coins) =>
+              setProgression((prev) =>
+                applyProgressionEvent(prev, {
+                  type: 'arcade_clear',
+                  xp,
+                  coins,
+                })
+              )
+            }
             onOpenPlans={() => setPlansModalOpen(true)}
             onOpenAuth={openAuthModal}
             onOpenInAnalysis={(fen) => handleOpenAnalysis({ fen, variant: 'standard' })}
@@ -1181,6 +1239,21 @@ export default function App() {
             visitorId={visitorId}
             games={games}
             userRatings={userRatings}
+            progression={progression}
+            onOpenRewards={() => setRewardsModalOpen(true)}
+            onNavigateGoal={(questId) => {
+              if (questId === 'q-puzzles') {
+                setActiveTab('puzzles');
+              } else if (questId === 'q-analyze') {
+                setAnalysisSection('tools');
+                setActiveTab('analysis');
+              } else if (questId === 'q-variant') {
+                setPlayPayload({ variant: 'crazyhouse', fen: null, key: Date.now() });
+                setActiveTab('play');
+              } else {
+                setActiveTab('play');
+              }
+            }}
             onChallengeStart={handleChallengeVariant}
             onSpectateLiveRoom={(roomId) => {
               setSpectateRoomId(roomId);
@@ -1239,6 +1312,7 @@ export default function App() {
         onClose={() => setPrefsOpen(false)}
         prefs={prefs}
         onChange={setPrefs}
+        unlockedCosmetics={progression.unlockedCosmetics}
       />
 
       <AuthModal
@@ -1266,6 +1340,10 @@ export default function App() {
         onUpdateProgression={setProgression}
         dailyStreak={dailyStreak}
         username={authUser ? authUser.username : 'Anonymous (Guest)'}
+        games={games}
+        userRatings={userRatings}
+        prefs={prefs}
+        onUpdatePrefs={setPrefs}
       />
 
       <OfflineIndicator />

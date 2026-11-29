@@ -314,9 +314,11 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   ) => {
     if (podium.length === 0) return;
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const resp = await fetch('/api/tournaments/hall-of-fame', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           tournamentId,
           tournamentName,
@@ -660,7 +662,8 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   };
 
   const handleDeleteTournament = async (t: Tournament) => {
-    if (!authToken || t.ownerId !== authUser?.id) return;
+    const canDelete = Boolean(t.isOwner || (authUser && t.ownerId === authUser.id));
+    if (!authToken || !canDelete) return;
     try {
       const resp = await fetch(`/api/tournaments/${encodeURIComponent(t.id)}`, {
         method: 'DELETE',
@@ -1623,7 +1626,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                       <h2 className="text-lg font-bold text-stone-900 dark:text-zinc-100">
                         {activeTournament.name}
                       </h2>
-                      {authUser && activeTournament.ownerId === authUser.id && (
+                      {authUser && (activeTournament.isOwner || activeTournament.ownerId === authUser.id) && (
                         <button
                           type="button"
                           onClick={() => void handleDeleteTournament(activeTournament)}

@@ -11,17 +11,19 @@ import {
 import {
   createInitialState,
   exportPgn,
+  getLegalMoves,
   moveToUci,
   parseFen,
   VARIANTS,
 } from '../engine/chessEngine';
 import { detectOpeningFromMoves } from '../data/openings';
-import { ChessBoard } from './ChessBoard';
+import { ChessBoard, QueuedPremove } from './ChessBoard';
 import { MaterialStrip } from './MaterialStrip';
 import { soundFX } from '../utils/sound';
 import {
   ArrowLeftRight,
   Check,
+  Coins,
   Copy,
   Eye,
   Flag,
@@ -77,6 +79,7 @@ interface LiveMultiplayerBoardProps {
   initialSpectateRoomId?: string | null;
   onClearExternalRoom?: () => void;
   onGameCompleted: (rec: GameRecord) => void;
+  onPredictionWin?: (coins: number, label: string) => void;
 }
 
 const LIVE_TIME_CONTROLS = ['1+0', '3+0', '3+2', '5+0', '5+3', '10+0'];
@@ -96,6 +99,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
   initialSpectateRoomId = null,
   onClearExternalRoom,
   onGameCompleted,
+  onPredictionWin,
 }) => {
   const [variant, setVariant] = useState<ChessVariant>('standard');
   const [timeControl, setTimeControl] = useState<string>('5+0');
@@ -108,6 +112,10 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
   const [flipped, setFlipped] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const [localClocks, setLocalClocks] = useState<{ w: number; b: number }>({ w: 300_000, b: 300_000 });
+  const [premoveQueue, setPremoveQueue] = useState<QueuedPremove[]>([]);
+  const [spectatorPick, setSpectatorPick] = useState<'w' | 'b' | 'draw' | null>(null);
+  const [predictionSettledKey, setPredictionSettledKey] = useState<string>('');
+  const premovesEnabled = prefs.premoveEnabled !== false;
 
   const wsRef = useRef<WebSocket | null>(null);
   const recordedRoundRef = useRef<string>('');
@@ -291,6 +299,45 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
     return { from: mv.from, to: mv.to };
   }, [room]);
 
+  useEffect(() => {
+    if (!premovesEnabled || !room || room.status !== 'active') {
+      if (premoveQueue.length > 0) setPremoveQueue([]);
+    }
+  }, [premovesEnabled, room?.id, room?.status, premoveQueue.length]);
+
+  useEffect(() => {
+    if (!premovesEnabled || !room || !wsRef.current || room.status !== 'active') return;
+    if (myColor !== 'w' && myColor !== 'b') return;
+    if (room.turn !== myColor || premoveQueue.length === 0) return;
+
+    const [nextPre, ...restQueue] = premoveQueue;
+    const legal = getLegalMoves(boardState);
+    const matching = legal.filter(
+      (m) =>
+        !m.isDrop &&
+        m.from &&
+        m.from[0] === nextPre.from[0] &&
+        m.from[1] === nextPre.from[1] &&
+        m.to[0] === nextPre.to[0] &&
+        m.to[1] === nextPre.to[1]
+    );
+    if (matching.length > 0) {
+      setPremoveQueue(restQueue);
+      const picked = matching.find((m) => m.promotion === 'q') || matching[0];
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'room:move',
+          roomId: room.id,
+          uci: moveToUci(picked),
+          token: authToken,
+        })
+      );
+    } else {
+      setPremoveQueue([]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [premovesEnabled, room?.id, room?.status, room?.turn, room?.fen, myColor, boardState, premoveQueue]);
+
   const handleJoinQueue = () => {
     setErrorMsg(null);
     ensureSocket((ws) => {
@@ -413,18 +460,40 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
             Boolean(room) &&
             room?.status === 'active' &&
             (myColor === 'w' || myColor === 'b') &&
-            room?.turn === myColor
+            (room?.turn === myColor || premovesEnabled)
           }
           allowedColor={myColor === 'w' || myColor === 'b' ? myColor : 'both'}
           boardTheme={prefs.boardTheme}
           pieceSet={prefs.pieceSet}
+          boardBorder={prefs.boardBorder}
           showCoordinates={prefs.showCoordinates}
           highlightLegal={prefs.highlightLegalMoves}
           showLastMove={prefs.showLastMove !== false}
           pieceScale={prefs.pieceScale || 'normal'}
+          boardFx={prefs.boardFx !== false}
+          keyboardCursorEnabled={prefs.keyboardCursor}
           autoQueen={prefs.autoQueen}
+          confirmMove={prefs.confirmMove}
+          moveMethod={prefs.moveMethod}
+          premoveQueue={premovesEnabled ? premoveQueue : []}
+          onPremoveQueueChange={premovesEnabled ? setPremoveQueue : undefined}
           lastMove={lastMove}
         />
+
+        {premovesEnabled && premoveQueue.length > 0 && (
+          <div className="w-full max-w-[540px] flex items-center justify-between px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-800 dark:text-red-200">
+            <span>
+              {premoveQueue.length} {premoveQueue.length === 1 ? 'premove' : 'premoves'} queued — right-click board or click Cancel to clear
+            </span>
+            <button
+              type="button"
+              onClick={() => setPremoveQueue([])}
+              className="font-semibold underline cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
 
         <div className="w-full max-w-[540px] flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800">
           <div className="min-w-0 flex flex-col gap-0.5">
@@ -755,6 +824,67 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
                 ))
               )}
             </div>
+
+            {/* Spectator Virtual Coin Prediction */}
+            {myColor === 'spectator' && (
+              <div className="p-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                    <Coins className="w-3.5 h-3.5 text-amber-500" />
+                    Spectator Outcome Prediction (+25 Coins)
+                  </span>
+                  {spectatorPick && (
+                    <span className="font-mono text-[11px] text-amber-700 dark:text-amber-300">
+                      Pick: {spectatorPick === 'w' ? room.whiteName : spectatorPick === 'b' ? room.blackName : 'Draw'}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    ['w', `${room.whiteName}`],
+                    ['draw', 'Draw'],
+                    ['b', `${room.blackName}`],
+                  ] as const).map(([outcome, label]) => (
+                    <button
+                      key={outcome}
+                      type="button"
+                      disabled={room.status === 'finished'}
+                      onClick={() => setSpectatorPick(outcome)}
+                      className={`py-1.5 px-2 rounded-lg border font-semibold truncate transition-colors disabled:opacity-50 ${
+                        spectatorPick === outcome
+                          ? 'border-amber-600 bg-amber-600 text-white'
+                          : 'border-amber-200 dark:border-amber-800 bg-white dark:bg-zinc-900 text-stone-800 dark:text-zinc-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {room.status === 'finished' && spectatorPick && (
+                  <div className="font-medium">
+                    {room.winner === spectatorPick ? (
+                      <button
+                        type="button"
+                        disabled={predictionSettledKey === `${room.id}-${room.series.round}`}
+                        onClick={() => {
+                          setPredictionSettledKey(`${room.id}-${room.series.round}`);
+                          onPredictionWin?.(25, 'Correct Spectator Prediction');
+                        }}
+                        className="w-full py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold"
+                      >
+                        {predictionSettledKey === `${room.id}-${room.series.round}`
+                          ? 'Claimed +25 Caissa Coins!'
+                          : 'Prediction Won! Claim +25 Caissa Coins'}
+                      </button>
+                    ) : (
+                      <span className="text-stone-500">
+                        Result did not match your prediction — pick again on the rematch!
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Live Room / Kibitz Chat */}
             <div className="pt-2 border-t border-stone-100 dark:border-zinc-800 space-y-2">

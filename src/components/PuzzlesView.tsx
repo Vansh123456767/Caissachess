@@ -46,6 +46,7 @@ import { ChessBoard } from './ChessBoard';
 import { CoordinatesTrainer } from './CoordinatesTrainer';
 import { PracticeTrainer } from './PracticeTrainer';
 import { PuzzleTrainingModes, ExtendedTrainingMode } from './PuzzleTrainingModes';
+import { TrainingExtraModes, ExtraTrainingMode } from './TrainingExtraModes';
 import {
   DailyLeaderboard,
   DailyLeaderboardEntry,
@@ -57,20 +58,24 @@ import { soundFX } from '../utils/sound';
 import {
   AlertTriangle,
   ArrowUpDown,
+  ArrowUpRight,
   Calendar,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Coins,
   Crown,
   Eye,
   Flame,
   GraduationCap,
   HelpCircle,
+  History,
   Layers,
   Lightbulb,
   Microscope,
   Play,
+  RefreshCw,
   RotateCcw,
   Shuffle,
   Timer,
@@ -87,6 +92,7 @@ interface PuzzlesViewProps {
   dailyUsage: DailyQuotaUsage;
   onConsumePuzzleQuota: () => Promise<{ allowed: boolean; error?: string }>;
   onPuzzleSolved?: () => void;
+  onRewardXpCoins?: (xp: number, coins: number, label: string) => void;
   onOpenPlans: () => void;
   onOpenAuth?: (mode: 'login' | 'register') => void;
   onOpenInAnalysis?: (fen: string) => void;
@@ -95,6 +101,10 @@ interface PuzzlesViewProps {
 type PuzzleSubTab =
   | 'daily'
   | 'tactics'
+  | 'history'
+  | 'woodpecker'
+  | 'guess'
+  | 'minigames'
   | 'duel'
   | 'blunder-drill'
   | 'visualize'
@@ -117,7 +127,24 @@ interface PuzzleHistoryEntry {
   themes: string[];
   solved: boolean;
   date: string;
+  fen?: string;
 }
+
+interface SolvedPuzzleHistoryEntry {
+  id: string;
+  title: string;
+  rating: number;
+  themes: string[];
+  fen: string;
+  playerColor: 'w' | 'b';
+  solutionUci: string[];
+  solveMs?: number;
+  solvedAt: string;
+  sourceMode: string;
+}
+
+const SOLVED_HISTORY_STORAGE_KEY = 'caissa_solved_puzzle_history_v1';
+const MAX_SOLVED_HISTORY = 20;
 
 interface BlitzPreset {
   id: string;
@@ -131,6 +158,17 @@ const BLITZ_PRESETS: BlitzPreset[] = [
   { id: 'series-10', label: '10 Puzzles · 120s', targetCount: 10, totalSeconds: 120 },
   { id: 'marathon-15', label: '15 Puzzles · 180s', targetCount: 15, totalSeconds: 180 },
 ];
+
+const FEATURED_TACTICAL_THEMES = [
+  'Pin',
+  'Fork',
+  'Discovered Attack',
+  'Endgame',
+  'Skewer',
+  'Back Rank Mate',
+  'Deflection',
+  'Sacrifice',
+] as const;
 
 function formatDurationMs(ms: number): string {
   const safe = Math.max(0, ms);
@@ -206,6 +244,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
   dailyUsage,
   onConsumePuzzleQuota,
   onPuzzleSolved,
+  onRewardXpCoins,
   onOpenPlans,
   onOpenAuth,
   onOpenInAnalysis,
@@ -229,9 +268,19 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     }
   });
 
-  // Daily Puzzle state
+  // Daily Puzzle state (external feed or curated challenge list + extra XP)
   const todayKey = useMemo(() => formatLocalDateKey(new Date()), []);
   const [selectedDailyDate, setSelectedDailyDate] = useState<string>(todayKey);
+  const [dailyPreferLocal, setDailyPreferLocal] = useState<boolean>(false);
+  const [dailyFetchLoading, setDailyFetchLoading] = useState<boolean>(false);
+  const [dailyFetchNonce, setDailyFetchNonce] = useState<number>(0);
+  const [fetchedDaily, setFetchedDaily] = useState<{
+    date: string;
+    sourceKind: 'external' | 'curated';
+    bonusXp: number;
+    bonusCoins: number;
+    puzzle: DailyPuzzleEntry;
+  } | null>(null);
   const [solvedDailyDates, setSolvedDailyDates] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('caissa_daily_solved_dates_v1');
@@ -240,14 +289,71 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       return [];
     }
   });
+  const [claimedDailyBonusDates, setClaimedDailyBonusDates] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('caissa_daily_bonus_xp_dates_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
   const [dailyHintStep, setDailyHintStep] = useState<boolean>(false);
 
-  const dailySelection = useMemo(
+  useEffect(() => {
+    let cancelled = false;
+    setDailyFetchLoading(true);
+    const sourceParam = dailyPreferLocal ? '&source=local' : '';
+    fetch(`/api/puzzles/daily?date=${encodeURIComponent(selectedDailyDate)}${sourceParam}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            date: string;
+            sourceKind: 'external' | 'curated';
+            bonusXp: number;
+            bonusCoins: number;
+            puzzle: DailyPuzzleEntry;
+          } | null
+        ) => {
+          if (cancelled || !data?.puzzle) return;
+          setFetchedDaily(data);
+        }
+      )
+      .catch(() => {
+        // Silent fallback to local DAILY_PUZZLE_DATABASE
+      })
+      .finally(() => {
+        if (!cancelled) setDailyFetchLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDailyDate, dailyPreferLocal, dailyFetchNonce]);
+
+  const localDailySelection = useMemo(
     () => getDailyPuzzleForDate(selectedDailyDate),
     [selectedDailyDate]
   );
+  const dailySelection = useMemo(() => {
+    if (fetchedDaily && fetchedDaily.date === selectedDailyDate) {
+      return {
+        date: fetchedDaily.date,
+        puzzle: fetchedDaily.puzzle,
+        sourceKind: fetchedDaily.sourceKind,
+        bonusXp: fetchedDaily.bonusXp || 40,
+        bonusCoins: fetchedDaily.bonusCoins || 30,
+      };
+    }
+    return {
+      ...localDailySelection,
+      sourceKind: 'curated' as const,
+      bonusXp: 40,
+      bonusCoins: 30,
+    };
+  }, [fetchedDaily, selectedDailyDate, localDailySelection]);
   const isTodaySelected = selectedDailyDate === todayKey;
   const isSelectedDailySolved = solvedDailyDates.includes(selectedDailyDate);
+  const isSelectedDailyBonusClaimed = claimedDailyBonusDates.includes(selectedDailyDate);
 
   const dailyStreak = useMemo(() => {
     let count = 0;
@@ -356,6 +462,45 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       return [];
     }
   });
+  const [solvedHistory, setSolvedHistory] = useState<SolvedPuzzleHistoryEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem(SOLVED_HISTORY_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.slice(0, MAX_SOLVED_HISTORY);
+        }
+      }
+      // Seed from legacy solved attempts if available
+      const legacyRaw = localStorage.getItem('caissa_puzzle_history_v1');
+      if (legacyRaw) {
+        const legacy: PuzzleHistoryEntry[] = JSON.parse(legacyRaw);
+        const catalogLookup = new Map<string, Puzzle>(
+          [...CURATED_PUZZLES, ...DAILY_PUZZLE_DATABASE, ...userGamePuzzles].map((p) => [p.id, p])
+        );
+        return legacy
+          .filter((h) => h.solved)
+          .slice(0, MAX_SOLVED_HISTORY)
+          .map((h) => {
+            const match = catalogLookup.get(h.id);
+            return {
+              id: h.id,
+              title: h.title,
+              rating: h.rating,
+              themes: h.themes,
+              fen: h.fen || match?.fen || CURATED_PUZZLES[0].fen,
+              playerColor: match?.playerColor || 'w',
+              solutionUci: match?.solutionUci || [],
+              solvedAt: h.date,
+              sourceMode: 'Tactics',
+            };
+          });
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
   const [fetchedCuratedPuzzles, setFetchedCuratedPuzzles] = useState<Puzzle[]>(() =>
     [...CURATED_PUZZLES].sort((a, b) => a.rating - b.rating)
   );
@@ -376,6 +521,14 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
   }, [puzzleAttemptHistory]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(SOLVED_HISTORY_STORAGE_KEY, JSON.stringify(solvedHistory));
+    } catch {
+      // ignore
+    }
+  }, [solvedHistory]);
+
+  useEffect(() => {
     let cancelled = false;
     fetch('/api/puzzles/custom')
       .then((r) => (r.ok ? r.json() : null))
@@ -392,25 +545,35 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     };
   }, []);
 
+  const matchesTheme = (p: Puzzle, th: string) =>
+    th === 'all' || p.themes.some((t) => t.toLowerCase() === th.toLowerCase());
+
   const availableThemes = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(FEATURED_TACTICAL_THEMES);
     [...CURATED_PUZZLES, ...userGamePuzzles, ...customPuzzles].forEach((p) =>
       p.themes.forEach((th) => set.add(th))
     );
-    return Array.from(set).sort();
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [userGamePuzzles, customPuzzles]);
 
   useEffect(() => {
     let cancelled = false;
     const applyLocalFallback = () => {
+      const themePool = CURATED_PUZZLES.filter((p) => matchesTheme(p, themeFilter));
       let next =
         difficultyFilter === 'all'
-          ? [...CURATED_PUZZLES]
-          : CURATED_PUZZLES.filter((p) => getPuzzleDifficulty(p.rating) === difficultyFilter);
+          ? [...themePool]
+          : themePool.filter((p) => getPuzzleDifficulty(p.rating) === difficultyFilter);
       if (sortOrder === 'rating-asc') next.sort((a, b) => a.rating - b.rating);
       else if (sortOrder === 'rating-desc') next.sort((a, b) => b.rating - a.rating);
       if (!cancelled) {
         setFetchedCuratedPuzzles(next);
+        setPuzzleCounts({
+          all: themePool.length,
+          easy: themePool.filter((p) => getPuzzleDifficulty(p.rating) === 'easy').length,
+          medium: themePool.filter((p) => getPuzzleDifficulty(p.rating) === 'medium').length,
+          hard: themePool.filter((p) => getPuzzleDifficulty(p.rating) === 'hard').length,
+        });
       }
     };
 
@@ -419,6 +582,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       try {
         const params = new URLSearchParams({
           difficulty: difficultyFilter,
+          theme: themeFilter,
           sort: sortOrder,
         });
         const resp = await fetch(`/api/puzzles?${params.toString()}`);
@@ -427,7 +591,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
           return;
         }
         const data = await resp.json();
-        if (!cancelled && Array.isArray(data?.puzzles) && data.puzzles.length > 0) {
+        if (!cancelled && Array.isArray(data?.puzzles)) {
           setFetchedCuratedPuzzles(data.puzzles);
           if (data.counts) setPuzzleCounts(data.counts);
         } else {
@@ -444,29 +608,44 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [difficultyFilter, sortOrder]);
+  }, [difficultyFilter, themeFilter, sortOrder]);
+
+  const effectiveDifficultyCounts = useMemo(() => {
+    const sourcePool =
+      sourceFilter === 'user' && userGamePuzzles.length > 0
+        ? userGamePuzzles
+        : sourceFilter === 'user'
+        ? CURATED_PUZZLES
+        : [...userGamePuzzles, ...customPuzzles, ...CURATED_PUZZLES];
+
+    if (sourceFilter === 'all' && userGamePuzzles.length === 0 && customPuzzles.length === 0) {
+      return puzzleCounts;
+    }
+
+    const themed = sourcePool.filter((p) => matchesTheme(p, themeFilter));
+    return {
+      all: themed.length,
+      easy: themed.filter((p) => getPuzzleDifficulty(p.rating) === 'easy').length,
+      medium: themed.filter((p) => getPuzzleDifficulty(p.rating) === 'medium').length,
+      hard: themed.filter((p) => getPuzzleDifficulty(p.rating) === 'hard').length,
+    };
+  }, [sourceFilter, userGamePuzzles, customPuzzles, themeFilter, puzzleCounts]);
 
   const allPuzzles = useMemo(() => {
-    const filteredUser =
-      difficultyFilter === 'all'
-        ? userGamePuzzles
-        : userGamePuzzles.filter((p) => getPuzzleDifficulty(p.rating) === difficultyFilter);
-    const filteredCustom =
-      difficultyFilter === 'all'
-        ? customPuzzles
-        : customPuzzles.filter((p) => getPuzzleDifficulty(p.rating) === difficultyFilter);
+    const filterItem = (p: Puzzle) =>
+      (difficultyFilter === 'all' || getPuzzleDifficulty(p.rating) === difficultyFilter) &&
+      matchesTheme(p, themeFilter);
 
-    let base =
-      sourceFilter === 'user' && filteredUser.length > 0
-        ? [...filteredUser]
+    const filteredUser = userGamePuzzles.filter(filterItem);
+    const filteredCustom = customPuzzles.filter(filterItem);
+    const filteredCurated = fetchedCuratedPuzzles.filter(filterItem);
+
+    const base =
+      sourceFilter === 'user' && userGamePuzzles.length > 0
+        ? filteredUser
         : sourceFilter === 'user'
-        ? [...fetchedCuratedPuzzles]
-        : [...filteredUser, ...filteredCustom, ...fetchedCuratedPuzzles];
-
-    if (themeFilter !== 'all') {
-      const themed = base.filter((p) => p.themes.includes(themeFilter));
-      if (themed.length > 0) base = themed;
-    }
+        ? filteredCurated
+        : [...filteredUser, ...filteredCustom, ...filteredCurated];
 
     if (sortOrder === 'rating-asc') {
       return [...base].sort((a, b) => a.rating - b.rating);
@@ -545,6 +724,8 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
 
   const currentBlitzPreset = BLITZ_PRESETS[blitzPresetIdx] || BLITZ_PRESETS[0];
 
+  const isTacticsQueueEmpty = subTab === 'tactics' && allPuzzles.length === 0;
+
   const activePuzzle: Puzzle = useMemo(() => {
     if (subTab === 'daily') {
       return dailySelection.puzzle;
@@ -552,20 +733,40 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     const sorted =
       subTab === 'streak'
         ? [...CURATED_PUZZLES].sort((a, b) => a.rating - b.rating)
-        : allPuzzles;
-    return sorted[puzzleIdx % sorted.length] || CURATED_PUZZLES[0];
+        : allPuzzles.length > 0
+        ? allPuzzles
+        : subTab === 'tactics'
+        ? []
+        : CURATED_PUZZLES;
+    return sorted[puzzleIdx % (sorted.length || 1)] || CURATED_PUZZLES[0];
   }, [allPuzzles, puzzleIdx, subTab, dailySelection]);
 
   const [solutionVisible, setSolutionVisible] = useState(false);
   const [themesDirectoryOpen, setThemesDirectoryOpen] = useState(false);
 
-  const themeDirectoryCounts = useMemo(() => {
+  const themeCountMap = useMemo(() => {
     const map = new Map<string, number>();
-    [...CURATED_PUZZLES, ...userGamePuzzles].forEach((p) =>
+    const sourcePool =
+      sourceFilter === 'user' && userGamePuzzles.length > 0
+        ? userGamePuzzles
+        : sourceFilter === 'user'
+        ? CURATED_PUZZLES
+        : [...userGamePuzzles, ...customPuzzles, ...CURATED_PUZZLES];
+
+    const diffPool =
+      difficultyFilter === 'all'
+        ? sourcePool
+        : sourcePool.filter((p) => getPuzzleDifficulty(p.rating) === difficultyFilter);
+
+    diffPool.forEach((p) =>
       p.themes.forEach((th) => map.set(th, (map.get(th) || 0) + 1))
     );
-    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
-  }, [userGamePuzzles]);
+    return map;
+  }, [sourceFilter, userGamePuzzles, customPuzzles, difficultyFilter]);
+
+  const themeDirectoryCounts = useMemo(() => {
+    return Array.from(themeCountMap.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [themeCountMap]);
 
   const solutionSanLine = useMemo(() => {
     const sans: string[] = [];
@@ -602,23 +803,49 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       pool ||
       (subTab === 'streak'
         ? [...CURATED_PUZZLES].sort((a, b) => a.rating - b.rating)
-        : allPuzzles);
-    const safeLen = list.length || 1;
-    const puz = list[idx % safeLen] || CURATED_PUZZLES[0];
-    setPuzzleIdx(idx % safeLen);
+        : allPuzzles.length > 0
+        ? allPuzzles
+        : subTab === 'tactics'
+        ? []
+        : CURATED_PUZZLES);
+    if (list.length === 0) {
+      setPuzzleIdx(0);
+      setStepIdx(0);
+      setFeedback('idle');
+      return;
+    }
+    const safeLen = list.length;
+    const normIdx = ((idx % safeLen) + safeLen) % safeLen;
+    const puz = list[normIdx] || CURATED_PUZZLES[0];
+    setPuzzleIdx(normIdx);
     setStepIdx(0);
     setBoardFen(puz.fen);
     setFeedback('idle');
   };
 
+  const pendingJumpPuzzleIdRef = useRef<string | null>(null);
+
   useEffect(() => {
+    const jumpId = pendingJumpPuzzleIdRef.current;
+    if (subTab === 'tactics' && jumpId) {
+      const targetIdx = allPuzzles.findIndex((p) => p.id === jumpId);
+      if (targetIdx >= 0) {
+        pendingJumpPuzzleIdRef.current = null;
+        loadPuzzleAt(targetIdx);
+        setLastSolveMs(null);
+        return;
+      }
+      if (difficultyFilter === 'all' && themeFilter === 'all') {
+        pendingJumpPuzzleIdRef.current = null;
+      }
+    }
     loadPuzzleAt(0);
     setLastSolveMs(null);
     if (subTab !== 'blitz') {
       setBlitzStatus('idle');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subTab, sourceFilter, selectedDailyDate, fetchedCuratedPuzzles]);
+  }, [subTab, sourceFilter, difficultyFilter, themeFilter, sortOrder, selectedDailyDate, fetchedCuratedPuzzles]);
 
   // Competitive Solve Stopwatch (ticks while puzzle is active and unsolved)
   useEffect(() => {
@@ -765,9 +992,9 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       } else if (subTab === 'storm') {
         setStormCombo(0);
         setStormTime((t) => Math.max(0, t - 5));
-        loadPuzzleAt((puzzleIdx + 1) % allPuzzles.length);
+        loadPuzzleAt(puzzleIdx + 1);
       } else if (subTab === 'racer') {
-        loadPuzzleAt((puzzleIdx + 1) % allPuzzles.length);
+        loadPuzzleAt(puzzleIdx + 1);
       }
       return;
     }
@@ -808,9 +1035,38 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
           themes: activePuzzle.themes,
           solved: true,
           date: todayKey,
+          fen: activePuzzle.fen,
         },
         ...prev.slice(0, 79),
       ]);
+
+      const modeLabel =
+        subTab === 'daily'
+          ? 'Daily'
+          : subTab === 'blitz'
+          ? 'Blitz'
+          : subTab === 'streak'
+          ? 'Streak'
+          : subTab === 'storm'
+          ? 'Storm'
+          : subTab === 'racer'
+          ? 'Racer'
+          : 'Tactics';
+      setSolvedHistory((prev) => [
+        {
+          id: activePuzzle.id,
+          title: activePuzzle.title,
+          rating: activePuzzle.rating,
+          themes: activePuzzle.themes,
+          fen: activePuzzle.fen,
+          playerColor: activePuzzle.playerColor,
+          solutionUci: activePuzzle.solutionUci,
+          solveMs: solvedInMs,
+          solvedAt: new Date().toISOString(),
+          sourceMode: modeLabel,
+        },
+        ...prev,
+      ].slice(0, MAX_SOLVED_HISTORY));
 
       if (!solvedPuzzleIds.includes(activePuzzle.id)) {
         const nextSolvedIds = [...solvedPuzzleIds, activePuzzle.id];
@@ -833,6 +1089,23 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
           } catch {
             // ignore
           }
+        }
+        if (!claimedDailyBonusDates.includes(selectedDailyDate)) {
+          const nextBonusDates = [...claimedDailyBonusDates, selectedDailyDate];
+          setClaimedDailyBonusDates(nextBonusDates);
+          try {
+            localStorage.setItem(
+              'caissa_daily_bonus_xp_dates_v1',
+              JSON.stringify(nextBonusDates)
+            );
+          } catch {
+            // ignore
+          }
+          onRewardXpCoins?.(
+            dailySelection.bonusXp,
+            dailySelection.bonusCoins,
+            'Daily Challenge Bonus XP'
+          );
         }
       } else if (subTab === 'tactics') {
         setPuzzleRating((r) => r + 14);
@@ -1155,6 +1428,10 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
           {([
             ['daily', 'Daily Puzzle'],
             ['tactics', 'Tactics'],
+            ['history', `Puzzle History (${solvedHistory.length})`],
+            ['woodpecker', 'Woodpecker Method'],
+            ['guess', 'Guess GM / Elo'],
+            ['minigames', 'Brain Mini-Games'],
             ['duel', 'Live 1v1 Duel'],
             ['blunder-drill', 'Blunder Trainer'],
             ['visualize', 'Visualization'],
@@ -1371,6 +1648,212 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
             </div>
           );
         })()
+      ) : subTab === 'history' ? (
+        (() => {
+          const avgRating =
+            solvedHistory.length > 0
+              ? Math.round(
+                  solvedHistory.reduce((sum, entry) => sum + entry.rating, 0) / solvedHistory.length
+                )
+              : null;
+          const timedEntries = solvedHistory.filter(
+            (e): e is SolvedPuzzleHistoryEntry & { solveMs: number } =>
+              typeof e.solveMs === 'number' && e.solveMs > 0
+          );
+          const fastestMs =
+            timedEntries.length > 0
+              ? Math.min(...timedEntries.map((e) => e.solveMs))
+              : null;
+
+          const formatHistorySan = (entry: SolvedPuzzleHistoryEntry): string[] => {
+            if (!entry.solutionUci || entry.solutionUci.length === 0) return [];
+            try {
+              const sans: string[] = [];
+              let st = parseFen(entry.fen, 'standard');
+              for (const uci of entry.solutionUci) {
+                const mv = uciToMove(st, uci);
+                if (!mv) break;
+                const r = makeMove(st, mv);
+                sans.push(r.san);
+                st = r.next;
+              }
+              return sans;
+            } catch {
+              return [];
+            }
+          };
+
+          const formatSolvedDate = (iso: string): string => {
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return iso;
+            return d.toLocaleString(undefined, {
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            });
+          };
+
+          return (
+            <div className="space-y-6">
+              <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <History className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                    <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
+                      Puzzle History (Last {MAX_SOLVED_HISTORY} Solved)
+                    </h2>
+                  </div>
+                  <p className="text-xs text-stone-500 dark:text-zinc-400">
+                    Review your most recently solved puzzles and open any starting position directly in the Analysis Board.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <div className="px-3 py-1.5 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 font-mono tabular-nums">
+                    Logged: <strong className="text-stone-900 dark:text-zinc-100">{solvedHistory.length}/{MAX_SOLVED_HISTORY}</strong>
+                  </div>
+                  <div className="px-3 py-1.5 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 font-mono tabular-nums">
+                    Avg Rating: <strong className="text-emerald-600 dark:text-emerald-400">{avgRating ?? '--'}</strong>
+                  </div>
+                  <div className="px-3 py-1.5 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 font-mono tabular-nums">
+                    Fastest: <strong className="text-stone-900 dark:text-zinc-100">{fastestMs !== null ? formatDurationMs(fastestMs) : '--'}</strong>
+                  </div>
+                  {solvedHistory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSolvedHistory([])}
+                      className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-600 dark:text-zinc-300 font-medium"
+                    >
+                      Clear History
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {solvedHistory.length === 0 ? (
+                <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-8 text-center space-y-4">
+                  <History className="w-8 h-8 text-stone-400 dark:text-zinc-500 mx-auto" />
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
+                      No Solved Puzzles Logged Yet
+                    </h3>
+                    <p className="text-xs text-stone-500 dark:text-zinc-400 max-w-md mx-auto">
+                      Solve puzzles in Daily Puzzle, Tactics, Blitz, Streak, Storm, or Racer and your last {MAX_SOLVED_HISTORY} solved positions will appear here with direct links to re-analyze each position.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('tactics')}
+                      className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                    >
+                      Train in Tactics
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('daily')}
+                      className="px-4 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-700 dark:text-zinc-200 text-xs font-semibold hover:bg-stone-50 dark:hover:bg-zinc-800"
+                    >
+                      Solve Daily Puzzle
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {solvedHistory.map((entry, idx) => {
+                    const sanMoves = formatHistorySan(entry);
+                    return (
+                      <div
+                        key={`${entry.id}-${entry.solvedAt}-${idx}`}
+                        className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      >
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-mono tabular-nums text-stone-400 dark:text-zinc-500">
+                              #{idx + 1}
+                            </span>
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                              {entry.title}
+                            </span>
+                            <DifficultyBadge rating={entry.rating} />
+                            <span className="px-2 py-0.5 rounded bg-stone-100 dark:bg-zinc-800 text-[11px] font-mono text-stone-600 dark:text-zinc-300">
+                              {entry.sourceMode}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-500 dark:text-zinc-400 font-mono tabular-nums">
+                            <span>Rating {entry.rating}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{entry.playerColor === 'w' ? 'White' : 'Black'} to move</span>
+                            {typeof entry.solveMs === 'number' && entry.solveMs > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  Solved in {formatDurationMs(entry.solveMs)}
+                                </span>
+                              </>
+                            )}
+                            <span aria-hidden="true">·</span>
+                            <span>{formatSolvedDate(entry.solvedAt)}</span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                            <span className="text-stone-600 dark:text-zinc-400">
+                              Themes: {entry.themes.join(' · ')}
+                            </span>
+                            {sanMoves.length > 0 && (
+                              <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                                Line: {sanMoves.join(' · ')}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {onOpenInAnalysis && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenInAnalysis(entry.fen)}
+                              className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                              title="Open starting puzzle position in Analysis Board"
+                            >
+                              <Microscope className="w-3.5 h-3.5" />
+                              <span>Re-Analyze</span>
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              pendingJumpPuzzleIdRef.current = entry.id;
+                              setDifficultyFilter('all');
+                              setThemeFilter('all');
+                              setSourceFilter('all');
+                              setSubTab('tactics');
+                            }}
+                            className="px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-stone-50 dark:hover:bg-zinc-800 text-stone-700 dark:text-zinc-200 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                            title="Practice this puzzle again in Tactics"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Replay</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()
+      ) : subTab === 'woodpecker' || subTab === 'guess' || subTab === 'minigames' ? (
+        <TrainingExtraModes
+          mode={subTab as ExtraTrainingMode}
+          prefs={prefs}
+          onReward={onRewardXpCoins}
+        />
       ) : subTab === 'duel' ||
         subTab === 'blunder-drill' ||
         subTab === 'visualize' ||
@@ -1422,8 +1905,11 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
               suggestedArrows={endgameHintArrow}
               boardTheme={prefs.boardTheme}
               pieceSet={prefs.pieceSet}
+              boardBorder={prefs.boardBorder}
               showCoordinates={prefs.showCoordinates}
               highlightLegal={prefs.highlightLegalMoves}
+              boardFx={prefs.boardFx !== false}
+              keyboardCursorEnabled={prefs.keyboardCursor}
             />
           </div>
 
@@ -1651,8 +2137,11 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
               targetSquares={currentStep.targetSquares}
               boardTheme={prefs.boardTheme}
               pieceSet={prefs.pieceSet}
+              boardBorder={prefs.boardBorder}
               showCoordinates={prefs.showCoordinates}
               highlightLegal={prefs.highlightLegalMoves}
+              boardFx={prefs.boardFx !== false}
+              keyboardCursorEnabled={prefs.keyboardCursor}
             />
           </div>
 
@@ -1734,16 +2223,24 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
           <div className="lg:col-span-7 flex flex-col items-center gap-3">
             <div className="w-full max-w-[540px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800">
               <div className="min-w-0 flex items-center gap-2.5 flex-wrap">
-                <span className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
-                  {activePuzzle.title}
-                </span>
-                <DifficultyBadge rating={activePuzzle.rating} />
-                <span className="text-xs text-stone-500 dark:text-zinc-400 font-mono tabular-nums">
-                  {activePuzzle.playerColor === 'w' ? 'White to move' : 'Black to move'} · {activePuzzle.rating}
-                </span>
+                {isTacticsQueueEmpty ? (
+                  <span className="text-sm font-semibold text-stone-500 dark:text-zinc-400 truncate">
+                    No puzzles match active filters
+                  </span>
+                ) : (
+                  <>
+                    <span className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                      {activePuzzle.title}
+                    </span>
+                    <DifficultyBadge rating={activePuzzle.rating} />
+                    <span className="text-xs text-stone-500 dark:text-zinc-400 font-mono tabular-nums">
+                      {activePuzzle.playerColor === 'w' ? 'White to move' : 'Black to move'} · {activePuzzle.rating}
+                    </span>
+                  </>
+                )}
               </div>
               <div className="flex items-center gap-2.5 shrink-0 font-mono tabular-nums text-xs">
-                {competitiveTimerEnabled && (
+                {competitiveTimerEnabled && !isTacticsQueueEmpty && (
                   <span className="text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1">
                     <Timer className="w-3.5 h-3.5" />
                     {formatDurationMs(solveElapsedMs)}
@@ -1751,7 +2248,9 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                 )}
                 <span className="text-stone-500 dark:text-zinc-400">
                   {subTab === 'tactics'
-                    ? `${(puzzleIdx % (allPuzzles.length || 1)) + 1}/${allPuzzles.length}`
+                    ? isTacticsQueueEmpty
+                      ? '0/0'
+                      : `${(puzzleIdx % allPuzzles.length) + 1}/${allPuzzles.length}`
                     : subTab === 'blitz'
                     ? `${blitzSolvedCount}/${currentBlitzPreset.targetCount}`
                     : activePuzzle.source || 'Curated'}
@@ -1799,6 +2298,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
               flipped={activePuzzle.playerColor === 'b'}
               allowedColor={activePuzzle.playerColor}
               interactive={
+                !isTacticsQueueEmpty &&
                 !streakEnded &&
                 feedback !== 'solved' &&
                 (subTab !== 'blitz' || blitzStatus === 'active') &&
@@ -1808,8 +2308,11 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
               suggestedArrows={dailyHintArrow}
               boardTheme={prefs.boardTheme}
               pieceSet={prefs.pieceSet}
+              boardBorder={prefs.boardBorder}
               showCoordinates={prefs.showCoordinates}
               highlightLegal={prefs.highlightLegalMoves}
+              boardFx={prefs.boardFx !== false}
+              keyboardCursorEnabled={prefs.keyboardCursor}
             />
           </div>
 
@@ -1831,6 +2334,44 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                       <span className="text-xs font-mono tabular-nums text-stone-500 dark:text-zinc-400">
                         {dailyEntry.rating}
                       </span>
+                    </div>
+                  </div>
+
+                  {/* External / Curated Feed Bar & Extra XP Bonus */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs">
+                    <div className="flex items-center gap-2">
+                      <Coins className="w-4 h-4 text-amber-500 shrink-0" />
+                      <span className="font-semibold text-amber-900 dark:text-amber-200">
+                        {isSelectedDailyBonusClaimed
+                          ? `+${dailySelection.bonusXp} Bonus XP & +${dailySelection.bonusCoins} Coins Claimed`
+                          : `Daily Reward: +${dailySelection.bonusXp} Extra XP & +${dailySelection.bonusCoins} Coins`}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-amber-200 dark:border-amber-800 text-[10px] font-mono text-stone-600 dark:text-zinc-300">
+                        {dailyFetchLoading
+                          ? 'Syncing...'
+                          : dailySelection.sourceKind === 'external'
+                          ? 'External Feed'
+                          : 'Curated Challenge'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDailyPreferLocal((v) => !v);
+                          setDailyFetchNonce((n) => n + 1);
+                        }}
+                        className="p-1 rounded border border-amber-200 dark:border-amber-800 bg-white dark:bg-zinc-900 hover:bg-amber-100/60 dark:hover:bg-zinc-800 text-stone-600 dark:text-zinc-300"
+                        title={
+                          dailyPreferLocal
+                            ? 'Switch to live external puzzle feed'
+                            : 'Switch to local curated challenge list'
+                        }
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${dailyFetchLoading ? 'animate-spin' : ''}`}
+                        />
+                      </button>
                     </div>
                   </div>
 
@@ -1894,7 +2435,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
 
                   {feedback === 'solved' && (
                     <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs font-medium text-emerald-800 dark:text-emerald-200">
-                      Daily Puzzle Solved{lastSolveMs !== null ? ` in ${formatDurationMs(lastSolveMs)}` : ''}! (+18 rating · {solvedDailyDates.length}/{DAILY_PUZZLE_DATABASE.length} archive days cleared)
+                      Daily Puzzle Solved{lastSolveMs !== null ? ` in ${formatDurationMs(lastSolveMs)}` : ''}! (+18 rating · +{dailySelection.bonusXp} Extra XP · +{dailySelection.bonusCoins} Coins · {solvedDailyDates.length}/{DAILY_PUZZLE_DATABASE.length} archive days cleared)
                     </div>
                   )}
                   {feedback === 'wrong' && (
@@ -1982,79 +2523,152 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                   </div>
                 </div>
 
-                {/* Difficulty Filter & Complexity Sort */}
-                <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
-                      Difficulty Filter
-                    </span>
-                    <span className="text-[11px] font-mono text-stone-400 dark:text-zinc-500">
-                      {puzzlesLoading ? 'Fetching...' : `${allPuzzles.length} puzzles`}
-                    </span>
+                {/* Difficulty Filter, Theme Filter & Sort */}
+                <div className="p-3.5 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 space-y-3">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
+                        Difficulty Filter
+                      </span>
+                      <span className="text-[11px] font-mono text-stone-500 dark:text-zinc-400">
+                        {puzzlesLoading ? 'Refreshing...' : `${allPuzzles.length} in queue`}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          ['all', `All (${effectiveDifficultyCounts.all})`],
+                          ['easy', `Easy (${effectiveDifficultyCounts.easy})`],
+                          ['medium', `Medium (${effectiveDifficultyCounts.medium})`],
+                          ['hard', `Hard (${effectiveDifficultyCounts.hard})`],
+                        ] as [PuzzleDifficulty, string][]
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            setDifficultyFilter(id);
+                            setPuzzleIdx(0);
+                          }}
+                          className={`py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                            difficultyFilter === id
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 text-stone-600 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-4 gap-1">
-                    {(
-                      [
-                        ['all', `All (${puzzleCounts.all})`],
-                        ['easy', `Easy (${puzzleCounts.easy})`],
-                        ['medium', `Medium (${puzzleCounts.medium})`],
-                        ['hard', `Hard (${puzzleCounts.hard})`],
-                      ] as [PuzzleDifficulty, string][]
-                    ).map(([id, label]) => (
+
+                  {/* Tactical Pattern Theme Filter */}
+                  <div className="pt-2.5 border-t border-stone-200 dark:border-zinc-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400 flex items-center gap-1.5">
+                        <Layers className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        Theme Filter
+                      </span>
+                      {(themeFilter !== 'all' || difficultyFilter !== 'all') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setThemeFilter('all');
+                            setDifficultyFilter('all');
+                            setPuzzleIdx(0);
+                          }}
+                          className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
+                        >
+                          Reset Filters
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
                       <button
-                        key={id}
                         type="button"
-                        onClick={() => setDifficultyFilter(id)}
-                        className={`py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                          difficultyFilter === id
+                        onClick={() => {
+                          setThemeFilter('all');
+                          setPuzzleIdx(0);
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          themeFilter === 'all'
                             ? 'bg-emerald-600 text-white'
-                            : 'bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 text-stone-600 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                            : 'bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800'
                         }`}
                       >
-                        {label}
+                        All Themes
                       </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="text-xs text-stone-600 dark:text-zinc-400 flex items-center gap-1">
-                      <ArrowUpDown className="w-3.5 h-3.5" />
-                      Theme & Sort
-                    </span>
-                    <div className="flex items-center gap-1.5">
+                      {FEATURED_TACTICAL_THEMES.map((th) => {
+                        const count = themeCountMap.get(th) || 0;
+                        const active = themeFilter.toLowerCase() === th.toLowerCase();
+                        return (
+                          <button
+                            key={th}
+                            type="button"
+                            onClick={() => {
+                              setThemeFilter(active ? 'all' : th);
+                              setPuzzleIdx(0);
+                            }}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                              active
+                                ? 'bg-emerald-600 text-white font-semibold'
+                                : 'bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                            }`}
+                          >
+                            <span>{th}</span>
+                            <span className="font-mono text-[10px] opacity-75">({count})</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
                       <select
+                        aria-label="Filter by puzzle theme"
                         value={themeFilter}
                         onChange={(e) => {
                           setThemeFilter(e.target.value);
                           setPuzzleIdx(0);
                         }}
-                        className="px-2 py-1 rounded-md border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-stone-800 dark:text-zinc-200 max-w-[130px]"
+                        className="w-full px-2.5 py-1.5 rounded-md border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-stone-800 dark:text-zinc-200"
                       >
-                        <option value="all">All Themes</option>
+                        <option value="all">All Themes ({availableThemes.length})</option>
                         {availableThemes.map((th) => (
                           <option key={th} value={th}>
-                            {th}
+                            {th} ({themeCountMap.get(th) || 0})
                           </option>
                         ))}
                       </select>
-                      <select
-                        value={sortOrder}
-                        onChange={(e) => setSortOrder(e.target.value as PuzzleSortOrder)}
-                        className="px-2.5 py-1 rounded-md border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-stone-800 dark:text-zinc-200"
-                      >
-                        <option value="rating-asc">Rating: Low to High</option>
-                        <option value="rating-desc">Rating: High to Low</option>
-                        <option value="default">Curated Order</option>
-                      </select>
+                      <div className="relative flex items-center">
+                        <ArrowUpDown className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 pointer-events-none" />
+                        <select
+                          aria-label="Sort puzzles"
+                          value={sortOrder}
+                          onChange={(e) => {
+                            setSortOrder(e.target.value as PuzzleSortOrder);
+                            setPuzzleIdx(0);
+                          }}
+                          className="w-full pl-7 pr-2.5 py-1.5 rounded-md border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-stone-800 dark:text-zinc-200"
+                        >
+                          <option value="rating-asc">Rating: Low to High</option>
+                          <option value="rating-desc">Rating: High to Low</option>
+                          <option value="default">Curated Order</option>
+                        </select>
+                      </div>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between pt-1">
+
+                  <div className="flex items-center justify-between pt-0.5">
                     <button
                       type="button"
                       onClick={() => setThemesDirectoryOpen((v) => !v)}
                       className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1"
                     >
                       <Layers className="w-3 h-3" />
-                      {themesDirectoryOpen ? 'Hide Themes Directory' : 'Browse Themes Directory'}
+                      {themesDirectoryOpen
+                        ? 'Hide All Themes Directory'
+                        : `Browse All Themes (${themeDirectoryCounts.length})`}
                     </button>
                     {themeFilter !== 'all' && (
                       <button
@@ -2101,78 +2715,117 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                   </p>
                 )}
 
-                <div className="flex items-center justify-between gap-2 text-xs text-stone-600 dark:text-zinc-400">
-                  <span className="truncate">Themes: {activePuzzle.themes.join(' · ')}</span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <DifficultyBadge rating={activePuzzle.rating} />
-                    <span className="font-mono tabular-nums">{activePuzzle.rating}</span>
-                  </div>
-                </div>
-
-                {feedback === 'solved' && (
-                  <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs font-medium text-emerald-800 dark:text-emerald-200">
-                    Puzzle Solved{lastSolveMs !== null ? ` in ${formatDurationMs(lastSolveMs)}` : ''}! (+14 rating)
-                  </div>
-                )}
-                {feedback === 'wrong' && (
-                  <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-medium text-red-800 dark:text-red-200">
-                    Incorrect move. Keep looking for the tactical refutation!
-                  </div>
-                )}
-                {solutionVisible && solutionSanLine.length > 0 && (
-                  <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 text-xs space-y-1">
-                    <div className="font-semibold text-stone-700 dark:text-zinc-300">Solution Line</div>
-                    <div className="font-mono text-emerald-700 dark:text-emerald-400">
-                      {solutionSanLine.join(' · ')}
+                {isTacticsQueueEmpty ? (
+                  <div className="p-4 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 space-y-2.5 text-xs">
+                    <div className="font-semibold text-stone-800 dark:text-zinc-200">
+                      No puzzles match {difficultyFilter !== 'all' ? `${difficultyFilter} difficulty` : 'this filter'}
+                      {themeFilter !== 'all' ? ` + "${themeFilter}" theme` : ''}.
+                    </div>
+                    <p className="text-stone-500 dark:text-zinc-400">
+                      Try switching difficulty to &ldquo;All&rdquo; or pick another tactical theme to continue training.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {difficultyFilter !== 'all' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDifficultyFilter('all');
+                            setPuzzleIdx(0);
+                          }}
+                          className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                        >
+                          Show All Difficulties
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDifficultyFilter('all');
+                          setThemeFilter('all');
+                          setPuzzleIdx(0);
+                        }}
+                        className="px-3 py-1.5 rounded-md border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-medium text-stone-700 dark:text-zinc-300"
+                      >
+                        Reset All Filters
+                      </button>
                     </div>
                   </div>
-                )}
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-xs text-stone-600 dark:text-zinc-400">
+                      <span className="truncate">Themes: {activePuzzle.themes.join(' · ')}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <DifficultyBadge rating={activePuzzle.rating} />
+                        <span className="font-mono tabular-nums">{activePuzzle.rating}</span>
+                      </div>
+                    </div>
 
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      loadPuzzleAt((puzzleIdx - 1 + allPuzzles.length) % (allPuzzles.length || 1))
-                    }
-                    className="px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium whitespace-nowrap shrink-0"
-                    title="Previous puzzle"
-                  >
-                    Prev
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => loadPuzzleAt(puzzleIdx)}
-                    className="px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium whitespace-nowrap shrink-0"
-                  >
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSolutionVisible((v) => !v)}
-                    className="px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    {solutionVisible ? 'Hide' : 'Solution'}
-                  </button>
-                  {onOpenInAnalysis && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenInAnalysis(boardFen)}
-                      className="px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
-                      title="Open position in Analysis Board"
-                    >
-                      <Microscope className="w-3.5 h-3.5" />
-                      Analyze
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => loadPuzzleAt(puzzleIdx + 1)}
-                    className="flex-1 py-2 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-                  >
-                    Next Puzzle
-                  </button>
-                </div>
+                    {feedback === 'solved' && (
+                      <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs font-medium text-emerald-800 dark:text-emerald-200">
+                        Puzzle Solved{lastSolveMs !== null ? ` in ${formatDurationMs(lastSolveMs)}` : ''}! (+14 rating)
+                      </div>
+                    )}
+                    {feedback === 'wrong' && (
+                      <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-medium text-red-800 dark:text-red-200">
+                        Incorrect move. Keep looking for the tactical refutation!
+                      </div>
+                    )}
+                    {solutionVisible && solutionSanLine.length > 0 && (
+                      <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 text-xs space-y-1">
+                        <div className="font-semibold text-stone-700 dark:text-zinc-300">Solution Line</div>
+                        <div className="font-mono text-emerald-700 dark:text-emerald-400">
+                          {solutionSanLine.join(' · ')}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          loadPuzzleAt((puzzleIdx - 1 + allPuzzles.length) % (allPuzzles.length || 1))
+                        }
+                        className="px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium whitespace-nowrap shrink-0"
+                        title="Previous puzzle"
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => loadPuzzleAt(puzzleIdx)}
+                        className="px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium whitespace-nowrap shrink-0"
+                      >
+                        Retry
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSolutionVisible((v) => !v)}
+                        className="px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        {solutionVisible ? 'Hide' : 'Solution'}
+                      </button>
+                      {onOpenInAnalysis && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenInAnalysis(boardFen)}
+                          className="px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
+                          title="Open position in Analysis Board"
+                        >
+                          <Microscope className="w-3.5 h-3.5" />
+                          Analyze
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => loadPuzzleAt(puzzleIdx + 1)}
+                        className="flex-1 py-2 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                      >
+                        Next Puzzle
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -2511,6 +3164,11 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
             <div>
               <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
                 Puzzle Library
+                {themeFilter !== 'all' && (
+                  <span className="ml-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                    · Theme: {themeFilter}
+                  </span>
+                )}
               </h3>
               <p className="text-xs text-stone-500 dark:text-zinc-400">
                 Select any puzzle card to jump directly to the position. Easy (&lt;1300) · Medium (1300–1599) · Hard (1600+)
@@ -2523,52 +3181,71 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {allPuzzles.map((puz, idx) => {
-              const isSelected = activePuzzle.id === puz.id;
-              const isSolved = solvedPuzzleIds.includes(puz.id);
-              return (
-                <button
-                  key={puz.id}
-                  type="button"
-                  onClick={() => loadPuzzleAt(idx)}
-                  className={`text-left rounded-xl border p-4 transition-colors space-y-2 cursor-pointer ${
-                    isSelected
-                      ? 'border-emerald-600 bg-emerald-50/50 dark:bg-emerald-950/25'
-                      : 'border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-stone-300 dark:hover:border-zinc-700'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex items-center gap-1.5">
-                      <span className="text-xs font-mono tabular-nums text-stone-400 dark:text-zinc-500 shrink-0">
-                        #{idx + 1}
-                      </span>
-                      <span className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
-                        {puz.title}
-                      </span>
-                      {isSolved && (
-                        <CheckCircle2
-                          className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
-                          aria-label="Solved"
-                        />
-                      )}
+          {allPuzzles.length === 0 ? (
+            <div className="rounded-xl border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 text-center space-y-3">
+              <p className="text-sm font-medium text-stone-700 dark:text-zinc-300">
+                No puzzles found matching the selected Difficulty and Theme filters.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setDifficultyFilter('all');
+                  setThemeFilter('all');
+                  setPuzzleIdx(0);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+              >
+                Reset Difficulty &amp; Theme Filters
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {allPuzzles.map((puz, idx) => {
+                const isSelected = activePuzzle.id === puz.id;
+                const isSolved = solvedPuzzleIds.includes(puz.id);
+                return (
+                  <button
+                    key={puz.id}
+                    type="button"
+                    onClick={() => loadPuzzleAt(idx)}
+                    className={`text-left rounded-xl border p-4 transition-colors space-y-2 cursor-pointer ${
+                      isSelected
+                        ? 'border-emerald-600 bg-emerald-50/50 dark:bg-emerald-950/25'
+                        : 'border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-stone-300 dark:hover:border-zinc-700'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span className="text-xs font-mono tabular-nums text-stone-400 dark:text-zinc-500 shrink-0">
+                          #{idx + 1}
+                        </span>
+                        <span className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                          {puz.title}
+                        </span>
+                        {isSolved && (
+                          <CheckCircle2
+                            className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+                            aria-label="Solved"
+                          />
+                        )}
+                      </div>
+                      <DifficultyBadge rating={puz.rating} />
                     </div>
-                    <DifficultyBadge rating={puz.rating} />
-                  </div>
 
-                  <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-zinc-400 font-mono tabular-nums">
-                    <span>Rating {puz.rating}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{puz.playerColor === 'w' ? 'White' : 'Black'} to move</span>
-                  </div>
+                    <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-zinc-400 font-mono tabular-nums">
+                      <span>Rating {puz.rating}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{puz.playerColor === 'w' ? 'White' : 'Black'} to move</span>
+                    </div>
 
-                  <div className="text-xs text-stone-600 dark:text-zinc-400 truncate">
-                    {puz.themes.join(' · ')}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                    <div className="text-xs text-stone-600 dark:text-zinc-400 truncate">
+                      {puz.themes.join(' · ')}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
     </div>

@@ -42,9 +42,91 @@ export const ChessPiece: React.FC<ChessPieceProps> = ({
       innerStroke: isWhite ? '#94a3b8' : '#e4e4e7',
       accent: isWhite ? '#cbd5e1' : '#3f3f46',
     },
+    neon: {
+      fill: isWhite ? '#082f49' : '#2e1065',
+      stroke: isWhite ? '#22d3ee' : '#e879f9',
+      innerStroke: isWhite ? '#67e8f9' : '#f0abfc',
+      accent: isWhite ? '#06b6d4' : '#d946ef',
+    },
+    pixel: {
+      fill: isWhite ? '#f8fafc' : '#27272a',
+      stroke: isWhite ? '#0f172a' : '#09090b',
+      innerStroke: isWhite ? '#64748b' : '#a1a1aa',
+      accent: isWhite ? '#cbd5e1' : '#3f3f46',
+    },
+    marble: {
+      fill: isWhite ? '#f5f0e6' : '#334155',
+      stroke: isWhite ? '#78716c' : '#0f172a',
+      innerStroke: isWhite ? '#a8a29e' : '#94a3b8',
+      accent: isWhite ? '#e7e0d2' : '#475569',
+    },
+    obsidian: {
+      fill: isWhite ? '#fef3c7' : '#09090b',
+      stroke: isWhite ? '#b45309' : '#f59e0b',
+      innerStroke: isWhite ? '#d97706' : '#fbbf24',
+      accent: isWhite ? '#fde68a' : '#18181b',
+    },
   }[pieceSet];
 
   const sw = pieceSet === 'minimal' ? 1.8 : 2.1;
+
+  if (pieceSet === 'pixel') {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-label={`${color === 'w' ? 'White' : 'Black'} ${type}`}>
+        {type === 'p' && (
+          <g fill={palette.fill} stroke={palette.stroke} strokeWidth="0.6">
+            <rect x="6" y="3" width="4" height="4" />
+            <rect x="5" y="7" width="6" height="4" />
+            <rect x="3" y="11" width="10" height="3" />
+          </g>
+        )}
+        {type === 'r' && (
+          <g fill={palette.fill} stroke={palette.stroke} strokeWidth="0.6">
+            <rect x="3" y="2" width="2" height="2" />
+            <rect x="7" y="2" width="2" height="2" />
+            <rect x="11" y="2" width="2" height="2" />
+            <rect x="3" y="4" width="10" height="2" />
+            <rect x="5" y="6" width="6" height="5" />
+            <rect x="3" y="11" width="10" height="3" />
+          </g>
+        )}
+        {type === 'n' && (
+          <g fill={palette.fill} stroke={palette.stroke} strokeWidth="0.6">
+            <rect x="6" y="2" width="5" height="3" />
+            <rect x="3" y="4" width="4" height="3" />
+            <rect x="6" y="5" width="5" height="6" />
+            <rect x="3" y="11" width="10" height="3" />
+            <rect x="5" y="4" width="1" height="1" fill={palette.innerStroke} stroke="none" />
+          </g>
+        )}
+        {type === 'b' && (
+          <g fill={palette.fill} stroke={palette.stroke} strokeWidth="0.6">
+            <rect x="7" y="1" width="2" height="2" />
+            <rect x="5" y="3" width="6" height="4" />
+            <rect x="6" y="7" width="4" height="4" />
+            <rect x="3" y="11" width="10" height="3" />
+          </g>
+        )}
+        {type === 'q' && (
+          <g fill={palette.fill} stroke={palette.stroke} strokeWidth="0.6">
+            <rect x="2" y="3" width="2" height="2" />
+            <rect x="7" y="2" width="2" height="2" />
+            <rect x="12" y="3" width="2" height="2" />
+            <rect x="4" y="5" width="8" height="6" />
+            <rect x="3" y="11" width="10" height="3" />
+          </g>
+        )}
+        {type === 'k' && (
+          <g fill={palette.fill} stroke={palette.stroke} strokeWidth="0.6">
+            <rect x="7" y="1" width="2" height="4" />
+            <rect x="6" y="2" width="4" height="1.5" />
+            <rect x="4" y="5" width="8" height="6" />
+            <rect x="3" y="11" width="10" height="3" />
+          </g>
+        )}
+      </svg>
+    );
+  }
 
   if (pieceSet === 'minimal') {
     // Clean geometric Bauhaus-inspired silhouette set

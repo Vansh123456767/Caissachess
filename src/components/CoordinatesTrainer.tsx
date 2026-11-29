@@ -2,16 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BoardThemeId, PieceSetId, UserPreferences } from '../types/chess';
 import { BOARD_THEMES } from './ChessBoard';
 import { ChessPiece } from './ChessPiece';
-import { coordToSq, createInitialState, FILES, RANKS } from '../engine/chessEngine';
+import { coordToSq, createInitialState, FILES, RANKS, sqToCoord } from '../engine/chessEngine';
 import { soundFX } from '../utils/sound';
-import { Crosshair, Keyboard, Play, RotateCcw, Trophy } from 'lucide-react';
+import { Crosshair, Keyboard, Play, RotateCcw, SunMoon, Trophy } from 'lucide-react';
 
 interface CoordinatesTrainerProps {
   prefs: UserPreferences;
 }
 
 type OrientationMode = 'white' | 'black' | 'random';
-type CoordsInputMode = 'click' | 'type';
+type CoordsInputMode = 'click' | 'type' | 'color-flash';
 
 function pickRandomSquare(exclude?: string): string {
   const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -133,6 +133,28 @@ export const CoordinatesTrainer: React.FC<CoordinatesTrainerProps> = ({ prefs })
     }
   };
 
+  const evaluateColorGuess = (guess: 'light' | 'dark') => {
+    if (status !== 'active' || inputMode !== 'color-flash') return;
+    const now = Date.now();
+    const [tr, tc] = sqToCoord(targetSq);
+    const actual: 'light' | 'dark' = (tr + tc) % 2 === 0 ? 'light' : 'dark';
+    const ok = guess === actual;
+    setAttempts((a) => a + 1);
+    setFlashSq({ sq: targetSq, ok });
+    window.setTimeout(() => setFlashSq(null), 240);
+
+    if (ok) {
+      soundFX.move();
+      const rt = Math.max(80, now - promptShownAtRef.current);
+      setReactionTimes((prev) => [...prev, rt]);
+      setScore((s) => s + 1);
+      setTargetSq((prev) => pickRandomSquare(prev));
+      promptShownAtRef.current = now;
+    } else {
+      soundFX.error();
+    }
+  };
+
   const handleSquareClick = (sq: string) => {
     if (status === 'idle') {
       startSession();
@@ -170,14 +192,16 @@ export const CoordinatesTrainer: React.FC<CoordinatesTrainerProps> = ({ prefs })
               {status === 'active'
                 ? inputMode === 'click'
                   ? 'Click the square shown:'
-                  : 'Type the highlighted square:'
+                  : inputMode === 'type'
+                  ? 'Type the highlighted square:'
+                  : 'Is this square Light or Dark?'
                 : status === 'done'
                 ? 'Round finished'
                 : 'Click Start Training or click any square'}
             </span>
           </div>
           <div className="flex items-center gap-3">
-            {status === 'active' && inputMode === 'click' && (
+            {status === 'active' && (inputMode === 'click' || inputMode === 'color-flash') && (
               <span className="px-2.5 py-0.5 rounded bg-emerald-600 text-white font-mono text-base font-bold">
                 {targetSq}
               </span>
@@ -252,12 +276,47 @@ export const CoordinatesTrainer: React.FC<CoordinatesTrainerProps> = ({ prefs })
             )}
           </div>
 
-          {/* Center floating target coordinate watermark while active in Click Mode */}
+          {/* Center floating target coordinate watermark while active in Click or Color-Flash Mode */}
           {status === 'active' && inputMode === 'click' && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <div className="px-5 py-2.5 rounded-xl bg-zinc-950/75 text-white font-mono text-3xl font-bold tracking-wider shadow-lg">
                 {targetSq}
               </div>
+            </div>
+          )}
+
+          {inputMode === 'color-flash' && (
+            <div className="absolute inset-0 bg-zinc-950/88 backdrop-blur-xs flex flex-col items-center justify-center gap-4 p-6 text-center">
+              <SunMoon className="w-8 h-8 text-amber-400" />
+              <div className="text-xs uppercase tracking-wider font-semibold text-zinc-400">
+                Square Color Flash Drill (Blindfold Vision)
+              </div>
+              <div className="px-7 py-3 rounded-xl bg-zinc-900 border border-zinc-700 text-white font-mono text-4xl font-bold tracking-widest shadow-lg">
+                {targetSq}
+              </div>
+              <div className="flex items-center gap-3 w-full max-w-xs">
+                <button
+                  type="button"
+                  disabled={status !== 'active'}
+                  onClick={() => evaluateColorGuess('light')}
+                  className="flex-1 py-3 px-4 rounded-xl bg-[#f0d9b5] hover:brightness-95 text-stone-900 font-bold text-sm shadow cursor-pointer disabled:opacity-50"
+                >
+                  Light Square
+                </button>
+                <button
+                  type="button"
+                  disabled={status !== 'active'}
+                  onClick={() => evaluateColorGuess('dark')}
+                  className="flex-1 py-3 px-4 rounded-xl bg-[#7b583d] hover:brightness-110 text-white font-bold text-sm shadow cursor-pointer disabled:opacity-50"
+                >
+                  Dark Square
+                </button>
+              </div>
+              {status !== 'active' && (
+                <p className="text-[11px] text-zinc-400">
+                  Press Start 30s Training to test instant square color recall without looking at the grid.
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -300,10 +359,11 @@ export const CoordinatesTrainer: React.FC<CoordinatesTrainerProps> = ({ prefs })
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400 mb-1.5">
               Input Mode
             </label>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
               {([
                 ['click', 'Click Square'],
-                ['type', 'Type Coordinate'],
+                ['type', 'Type Coord'],
+                ['color-flash', 'Light / Dark'],
               ] as [CoordsInputMode, string][]).map(([id, lbl]) => (
                 <button
                   key={id}

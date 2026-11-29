@@ -140,6 +140,45 @@ class SoundFX {
   error() {
     this.playTone(160, 0.14, 'sawtooth', 0.12);
   }
+
+  spell() {
+    this.playTone(520, 0.12, 'sine', 0.11, 0);
+    this.playTone(780, 0.16, 'triangle', 0.12, 0.06);
+  }
+
+  portal() {
+    this.playTone(300, 0.16, 'sine', 0.12, 0);
+    this.playTone(620, 0.2, 'sine', 0.12, 0.05);
+  }
+
+  shatter() {
+    this.playTone(130, 0.18, 'sawtooth', 0.16, 0);
+    this.playTone(90, 0.22, 'square', 0.12, 0.03);
+  }
+
+  private musicTimer: number | null = null;
+  private musicStep = 0;
+  private urgentTempo = false;
+
+  setFocusMusic(active: boolean, urgent = false) {
+    this.urgentTempo = urgent;
+    if (!active || !this.enabled || typeof window === 'undefined') {
+      if (this.musicTimer !== null) {
+        window.clearInterval(this.musicTimer);
+        this.musicTimer = null;
+      }
+      return;
+    }
+    if (this.musicTimer !== null) return;
+    const notes = [220, 261.63, 329.63, 392.0, 293.66, 349.23, 440, 329.63];
+    this.musicTimer = window.setInterval(() => {
+      if (!this.enabled) return;
+      const note = notes[this.musicStep % notes.length];
+      this.musicStep += 1;
+      const mult = this.urgentTempo ? 1.25 : 1;
+      this.playTone(note * mult, this.urgentTempo ? 0.28 : 0.65, 'sine', 0.032, 0);
+    }, 950);
+  }
 }
 
 export const soundFX = new SoundFX();

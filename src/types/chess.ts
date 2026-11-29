@@ -99,7 +99,7 @@ export interface AnalyzedMove {
   bestMoveSan: string;
   bestMoveUci: string;
   cpLoss: number;
-  classification: 'Best' | 'Great' | 'Good' | 'Inaccuracy' | 'Mistake' | 'Blunder';
+  classification: 'Brilliant' | 'Best' | 'Great' | 'Good' | 'Inaccuracy' | 'Mistake' | 'Blunder';
 }
 
 export interface GameRecord {
@@ -273,6 +273,7 @@ export interface Tournament {
   status: 'upcoming' | 'active' | 'finished';
   players: TournamentPlayer[];
   joined: boolean;
+  isOwner?: boolean;
   ownerId?: string;
   createdBy?: string;
 }
@@ -327,7 +328,17 @@ export type BoardThemeId =
   | 'midnight'
   | 'rosewood'
   | 'glass';
-export type PieceSetId = 'classic' | 'neo' | 'alpha' | 'minimal';
+export type PieceSetId =
+  | 'classic'
+  | 'neo'
+  | 'alpha'
+  | 'minimal'
+  | 'neon'
+  | 'pixel'
+  | 'marble'
+  | 'obsidian';
+export type BoardBorderId = 'classic' | 'gold-trim' | 'neon-glow';
+export type AvatarFrameId = 'none' | 'emerald-crown' | 'amber-flame' | 'royal-gold' | 'cyber-pulse';
 export type BgThemeId = 'clean' | 'warm-linen' | 'obsidian-grid' | 'forest-slate';
 export type SoundThemeId = 'standard' | 'wood' | 'futuristic' | 'retro' | 'shogi';
 export type MoveMethodId = 'both' | 'click' | 'drag';
@@ -396,6 +407,14 @@ export interface UserPreferences {
   pieceScale?: 'normal' | 'large';
   autoQueen?: boolean;
   confirmMove?: boolean;
+  premoveEnabled?: boolean;
+  boardFx?: boolean;
+  focusMusic?: boolean;
+  keyboardCursor?: boolean;
+  voiceControl?: boolean;
+  progressiveBlindfold?: boolean;
+  boardBorder?: BoardBorderId;
+  equippedFrame?: AvatarFrameId;
   moveMethod?: MoveMethodId;
   showRatings?: boolean;
   isBot?: boolean;

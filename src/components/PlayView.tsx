@@ -38,6 +38,7 @@ import { ChessBoard, QueuedPremove } from './ChessBoard';
 import { MaterialStrip } from './MaterialStrip';
 import { OtbClockView } from './OtbClockView';
 import { LiveMultiplayerBoard } from './LiveMultiplayerBoard';
+import { ArcadeModesView } from './ArcadeModesView';
 import { announceMove, soundFX } from '../utils/sound';
 import {
   ArrowLeftRight,
@@ -57,6 +58,8 @@ import {
   Link2,
   Maximize2,
   MessageSquare,
+  Mic,
+  MicOff,
   Microscope,
   Minimize2,
   Plus,
@@ -81,11 +84,12 @@ interface PlayViewProps {
   defeatedBossIds?: string[];
   onClearChallenge?: () => void;
   onGameCompleted: (record: GameRecord, meta?: { isWild?: boolean; bossId?: string }) => void;
+  onArcadeReward?: (xp: number, coins: number, label: string) => void;
   onApplyRatingDelta?: (category: RatingCategory, delta: number) => void;
   onSendToAnalysis: (pgnOrFen: { fen?: string; moves?: Move[]; fens?: string[]; variant: ChessVariant }) => void;
 }
 
-type PlaySubTab = 'quick' | 'live' | 'variants' | 'boss' | 'correspondence' | 'simul' | 'clock';
+type PlaySubTab = 'quick' | 'live' | 'variants' | 'boss' | 'arcade' | 'correspondence' | 'simul' | 'clock';
 
 interface HandicapPreset {
   id: 'none' | 'pawn' | 'knight' | 'rook' | 'queen';
@@ -159,6 +163,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   defeatedBossIds = [],
   onClearChallenge,
   onGameCompleted,
+  onArcadeReward,
   onApplyRatingDelta,
   onSendToAnalysis,
 }) => {
@@ -179,6 +184,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [brainPieceCall, setBrainPieceCall] = useState<PieceType | null>(null);
   const [activeBossId, setActiveBossId] = useState<string | null>(null);
   const [finisherBanner, setFinisherBanner] = useState<string | null>(null);
+  const [vsSplashVisible, setVsSplashVisible] = useState<boolean>(false);
+  const [voiceListening, setVoiceListening] = useState<boolean>(false);
+  const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialChallengeRoomId || initialSpectateRoomId) {
@@ -237,6 +245,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [copiedPgn, setCopiedPgn] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const lowTimeWarnedRef = useRef<{ w: boolean; b: boolean }>({ w: false, b: false });
+  const premovesEnabled = prefs.premoveEnabled !== false;
+
+  useEffect(() => {
+    if (!premovesEnabled && premoveQueue.length > 0) {
+      setPremoveQueue([]);
+    }
+  }, [premovesEnabled, premoveQueue.length]);
 
   const initialFenRef = useRef<string | undefined>(initialFen || undefined);
 
@@ -353,6 +368,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setClocks({ w: tc.baseSeconds, b: tc.baseSeconds });
     setSavedNotice(false);
     setGameActive(true);
+    setVsSplashVisible(true);
+    window.setTimeout(() => setVsSplashVisible(false), 1600);
   };
 
   const finishAndRecordGame = (res: GameResult, finalMoves: Move[], finalFens: string[]) => {
@@ -572,6 +589,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   // Execute queued multi-premove immediately when it becomes the user's turn
   useEffect(() => {
+    if (!premovesEnabled) return;
     if (!gameActive || gameResult || opponentMode !== 'ai') return;
     if (boardState.turn !== userColor || premoveQueue.length === 0) return;
 
@@ -594,7 +612,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setPremoveQueue([]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gameActive, gameResult, opponentMode, boardState, userColor, premoveQueue]);
+  }, [premovesEnabled, gameActive, gameResult, opponentMode, boardState, userColor, premoveQueue]);
 
   // Keyboard shortcuts in Quick Play (z for Zen Mode, arrows to browse history)
   useEffect(() => {
@@ -698,6 +716,87 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setMoveInput('');
     setMoveInputError(null);
     applyPlayerOrAiMove(mv);
+  };
+
+  const parseSpokenMoveToSan = (transcript: string): string => {
+    const clean = transcript.toLowerCase().trim();
+    if (clean.includes('castle queenside') || clean.includes('long castle')) return 'O-O-O';
+    if (clean.includes('castle kingside') || clean.includes('short castle') || clean === 'castle') return 'O-O';
+    const normalized = clean
+      .replace(/\bknight\b/g, 'N')
+      .replace(/\bnight\b/g, 'N')
+      .replace(/\bbishop\b/g, 'B')
+      .replace(/\brook\b/g, 'R')
+      .replace(/\bqueen\b/g, 'Q')
+      .replace(/\bking\b/g, 'K')
+      .replace(/\bpawn\b/g, '')
+      .replace(/\btakes\b/g, 'x')
+      .replace(/\bcaptures\b/g, 'x')
+      .replace(/\bto\b/g, '')
+      .replace(/\s+/g, '');
+    return normalized;
+  };
+
+  const startVoiceCommand = () => {
+    const Win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        start: () => void;
+        onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        start: () => void;
+        onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+      };
+    };
+    const SR = Win.SpeechRecognition || Win.webkitSpeechRecognition;
+    if (!SR) {
+      setVoiceFeedback('Speech recognition is not supported in this browser.');
+      return;
+    }
+    try {
+      const rec = new SR();
+      rec.lang = 'en-US';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      setVoiceListening(true);
+      setVoiceFeedback('Listening... say e.g. "knight f3" or "e4"');
+      rec.onresult = (event) => {
+        const spoken = event.results?.[0]?.[0]?.transcript || '';
+        const candidate = parseSpokenMoveToSan(spoken);
+        const mv =
+          sanToMove(boardState, candidate) ||
+          sanToMove(boardState, candidate.toLowerCase()) ||
+          (/^[a-h][1-8][a-h][1-8]$/.test(candidate.toLowerCase())
+            ? uciToMove(boardState, candidate.toLowerCase())
+            : null);
+        if (mv && (!gameActive || !gameResult) && (opponentMode === 'local' || boardState.turn === userColor)) {
+          setVoiceFeedback(`Heard "${spoken}" → ${candidate}`);
+          applyPlayerOrAiMove(mv);
+        } else {
+          setVoiceFeedback(`Heard "${spoken}" — could not match a legal move.`);
+        }
+      };
+      rec.onerror = () => {
+        setVoiceListening(false);
+        setVoiceFeedback('Voice input cancelled or mic permission denied.');
+      };
+      rec.onend = () => {
+        setVoiceListening(false);
+      };
+      rec.start();
+    } catch {
+      setVoiceListening(false);
+    }
   };
 
   const displayedState = useMemo(() => {
@@ -996,6 +1095,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
             ['live', 'Live 1v1 & Friends'],
             ['variants', '8 Variants'],
             ['boss', 'Boss Rush'],
+            ['arcade', 'Arcade & 4P'],
             ['correspondence', 'Correspondence'],
             ['simul', 'Simul'],
             ['clock', 'OTB Clock'],
@@ -1040,6 +1140,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           initialSpectateRoomId={initialSpectateRoomId}
           onClearExternalRoom={onClearChallenge}
           onGameCompleted={(rec) => onGameCompleted(rec)}
+          onPredictionWin={(coins, label) => onArcadeReward?.(15, coins, label)}
         />
       )}
 
@@ -1116,6 +1217,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
         </div>
       )}
 
+      {/* ==================== ARCADE & 4-PLAYER MODES ==================== */}
+      {subTab === 'arcade' && (
+        <ArcadeModesView prefs={prefs} onArcadeReward={onArcadeReward} />
+      )}
+
       {/* ==================== OTB CHESS CLOCK ==================== */}
       {subTab === 'clock' && <OtbClockView />}
 
@@ -1185,6 +1291,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </div>
             )}
 
+            {vsSplashVisible && (
+              <div className="w-full max-w-[540px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 via-zinc-900 to-amber-600 text-white text-xs font-bold flex items-center justify-between shadow-lg animate-pulse">
+                <span>{prefs.username} ({currentUserElo})</span>
+                <span className="px-2 py-0.5 rounded bg-black/40 font-mono text-amber-300">VS</span>
+                <span>{opponentLabel || `Caissa Engine L${skillLevel}`} ({750 + skillLevel * 200})</span>
+              </div>
+            )}
+
             <ChessBoard
               state={displayedState}
               onMove={viewPly === null ? applyPlayerOrAiMove : undefined}
@@ -1192,6 +1306,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
               interactive={gameActive && !gameResult && viewPly === null}
               allowedColor={opponentMode === 'local' ? 'both' : userColor}
               boardTheme={prefs.boardTheme}
+              boardBorder={prefs.boardBorder}
               pieceSet={prefs.pieceSet}
               showCoordinates={prefs.showCoordinates}
               highlightLegal={prefs.highlightLegalMoves}
@@ -1200,9 +1315,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
               autoQueen={prefs.autoQueen}
               confirmMove={prefs.confirmMove}
               moveMethod={prefs.moveMethod}
-              blindfold={blindfoldMode || !!prefs.blindfoldPieces}
-              premoveQueue={opponentMode === 'ai' ? premoveQueue : []}
-              onPremoveQueueChange={opponentMode === 'ai' ? setPremoveQueue : undefined}
+              keyboardCursorEnabled={prefs.keyboardCursor}
+              boardFx={prefs.boardFx !== false}
+              blindfold={blindfoldMode || !!prefs.blindfoldPieces || (!!prefs.progressiveBlindfold && moves.length >= 20)}
+              premoveQueue={opponentMode === 'ai' && premovesEnabled ? premoveQueue : []}
+              onPremoveQueueChange={opponentMode === 'ai' && premovesEnabled ? setPremoveQueue : undefined}
               lastMove={activeLastMove}
               fogVisibleSquares={fogVisibleSquares}
               duckSquare={duckChess ? duckSquare : null}
@@ -1215,15 +1332,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
               restrictedPieceType={handAndBrain ? brainPieceCall : null}
             />
 
-            {premoveQueue.length > 0 && (
-              <div className="w-full max-w-[540px] flex items-center justify-between px-3 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900 text-xs text-sky-800 dark:text-sky-200">
+            {premovesEnabled && premoveQueue.length > 0 && (
+              <div className="w-full max-w-[540px] flex items-center justify-between px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-800 dark:text-red-200">
                 <span>
                   {premoveQueue.length} {premoveQueue.length === 1 ? 'premove' : 'premoves'} queued — right-click board or click Cancel to clear
                 </span>
                 <button
                   type="button"
                   onClick={() => setPremoveQueue([])}
-                  className="font-semibold underline"
+                  className="font-semibold underline cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -2067,7 +2184,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 )}
               </div>
 
-              {/* Keyboard Move Input (SAN / UCI — helpful for blindfold & rapid play) */}
+              {/* Keyboard & Voice Move Input (SAN / UCI — helpful for blindfold & rapid play) */}
               {gameActive && !gameResult && (
                 <form onSubmit={handleMoveInputSubmit} className="space-y-1">
                   <div className="flex gap-1.5">
@@ -2081,6 +2198,20 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       placeholder="Type move (e.g. e4, Nf3, O-O)"
                       className="flex-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono text-xs text-stone-900 dark:text-zinc-100"
                     />
+                    {prefs.voiceControl && (
+                      <button
+                        type="button"
+                        onClick={startVoiceCommand}
+                        title="Speak move (Voice Control)"
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 shrink-0 ${
+                          voiceListening
+                            ? 'border-red-500 bg-red-500 text-white animate-pulse'
+                            : 'border-stone-200 dark:border-zinc-700 text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        {voiceListening ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
                     <button
                       type="submit"
                       className="px-3 py-1.5 rounded-lg bg-stone-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold whitespace-nowrap shrink-0"
@@ -2088,6 +2219,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       Play
                     </button>
                   </div>
+                  {voiceFeedback && (
+                    <div className="text-[11px] text-emerald-600 dark:text-emerald-400">{voiceFeedback}</div>
+                  )}
                   {moveInputError && (
                     <div className="text-[11px] text-red-600 dark:text-red-400">{moveInputError}</div>
                   )}
