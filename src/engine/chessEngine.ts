@@ -88,8 +88,97 @@ export function emptyPockets(): CrazyhousePockets {
   };
 }
 
+const KNIGHT_OFFSETS: readonly [number, number][] = [
+  [-2, -1], [-2, 1], [-1, -2], [-1, 2],
+  [1, -2], [1, 2], [2, -1], [2, 1],
+];
+const ORTHO_DIRS: readonly [number, number][] = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+const DIAG_DIRS: readonly [number, number][] = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+const ALL_DIRS: readonly [number, number][] = [
+  [-1, -1], [-1, 1], [1, -1], [1, 1],
+  [-1, 0], [1, 0], [0, -1], [0, 1],
+];
+const PROMO_STANDARD: readonly PieceType[] = ['q', 'r', 'b', 'n'];
+const PROMO_ANTICHESS: readonly PieceType[] = ['q', 'r', 'b', 'n', 'k'];
+const DROP_TYPES: readonly Exclude<PieceType, 'k'>[] = ['p', 'n', 'b', 'r', 'q'];
+
+// Deterministic 64-bit (2 x 32-bit) Zobrist tables for O(1) transposition keys
+const PIECE_INDEX: Record<PieceType, number> = { p: 0, n: 1, b: 2, r: 3, q: 4, k: 5 };
+const ZOBRIST_LO = new Uint32Array(12 * 64 + 64);
+const ZOBRIST_HI = new Uint32Array(12 * 64 + 64);
+(() => {
+  let s1 = 0x9e3779b9;
+  let s2 = 0x85ebca6b;
+  const nextRand = () => {
+    s1 = (s1 ^ (s1 << 13)) >>> 0;
+    s1 = (s1 ^ (s1 >>> 17)) >>> 0;
+    s1 = (s1 ^ (s1 << 5)) >>> 0;
+    s2 = Math.imul(s2 ^ (s2 >>> 15), 0xc2b2ae35) >>> 0;
+    return (s1 ^ s2) >>> 0;
+  };
+  for (let i = 0; i < ZOBRIST_LO.length; i++) {
+    ZOBRIST_LO[i] = nextRand();
+    ZOBRIST_HI[i] = nextRand();
+  }
+})();
+
+export function hashBoardState(state: BoardState): { lo: number; hi: number; key: number } {
+  let lo = 0;
+  let hi = 0;
+  const { board, turn, castling, enPassant, variant, checksGiven, pockets } = state;
+
+  for (let r = 0; r < 8; r++) {
+    const row = board[r];
+    const baseSq = r << 3;
+    for (let c = 0; c < 8; c++) {
+      const p = row[c];
+      if (!p) continue;
+      const pIdx = (p.color === 'w' ? 0 : 6) + PIECE_INDEX[p.type];
+      const idx = pIdx * 64 + baseSq + c;
+      lo = (lo ^ ZOBRIST_LO[idx]) >>> 0;
+      hi = (hi ^ ZOBRIST_HI[idx]) >>> 0;
+    }
+  }
+
+  const metaBase = 12 * 64;
+  if (turn === 'b') {
+    lo = (lo ^ ZOBRIST_LO[metaBase]) >>> 0;
+    hi = (hi ^ ZOBRIST_HI[metaBase]) >>> 0;
+  }
+  if (castling.wK) { lo = (lo ^ ZOBRIST_LO[metaBase + 1]) >>> 0; hi = (hi ^ ZOBRIST_HI[metaBase + 1]) >>> 0; }
+  if (castling.wQ) { lo = (lo ^ ZOBRIST_LO[metaBase + 2]) >>> 0; hi = (hi ^ ZOBRIST_HI[metaBase + 2]) >>> 0; }
+  if (castling.bK) { lo = (lo ^ ZOBRIST_LO[metaBase + 3]) >>> 0; hi = (hi ^ ZOBRIST_HI[metaBase + 3]) >>> 0; }
+  if (castling.bQ) { lo = (lo ^ ZOBRIST_LO[metaBase + 4]) >>> 0; hi = (hi ^ ZOBRIST_HI[metaBase + 4]) >>> 0; }
+  if (enPassant) {
+    const epIdx = metaBase + 5 + enPassant[1];
+    lo = (lo ^ ZOBRIST_LO[epIdx]) >>> 0;
+    hi = (hi ^ ZOBRIST_HI[epIdx]) >>> 0;
+  }
+  if (variant === 'threeCheck') {
+    const cIdx = metaBase + 14 + Math.min(3, checksGiven.w) * 4 + Math.min(3, checksGiven.b);
+    lo = (lo ^ ZOBRIST_LO[cIdx]) >>> 0;
+    hi = (hi ^ ZOBRIST_HI[cIdx]) >>> 0;
+  } else if (variant === 'crazyhouse') {
+    lo = (lo ^ Math.imul(pockets.w.p + 3 * pockets.w.n + 7 * pockets.w.b + 13 * pockets.w.r + 31 * pockets.w.q, 0x27d4eb2d)) >>> 0;
+    hi = (hi ^ Math.imul(pockets.b.p + 3 * pockets.b.n + 7 * pockets.b.b + 13 * pockets.b.r + 31 * pockets.b.q, 0x165667b1)) >>> 0;
+  }
+
+  // 53-bit safe integer key for zero-allocation Map<number, ...> lookups
+  const key = lo * 2097152 + (hi >>> 11);
+  return { lo, hi, key };
+}
+
 export function cloneBoard(board: (Piece | null)[][]): (Piece | null)[][] {
-  return board.map((r) => r.map((p) => (p ? { ...p } : null)));
+  return [
+    board[0].slice(),
+    board[1].slice(),
+    board[2].slice(),
+    board[3].slice(),
+    board[4].slice(),
+    board[5].slice(),
+    board[6].slice(),
+    board[7].slice(),
+  ];
 }
 
 export function cloneState(state: BoardState): BoardState {
@@ -101,11 +190,12 @@ export function cloneState(state: BoardState): BoardState {
     halfmoveClock: state.halfmoveClock,
     fullmoveNumber: state.fullmoveNumber,
     variant: state.variant,
-    checksGiven: { ...state.checksGiven },
-    pockets: {
-      w: { ...state.pockets.w },
-      b: { ...state.pockets.b },
-    },
+    checksGiven:
+      state.variant === 'threeCheck' ? { ...state.checksGiven } : state.checksGiven,
+    pockets:
+      state.variant === 'crazyhouse'
+        ? { w: { ...state.pockets.w }, b: { ...state.pockets.b } }
+        : state.pockets,
     kingStartFile: state.kingStartFile,
   };
 }
@@ -293,12 +383,40 @@ export function toFen(state: BoardState): string {
 }
 
 export function positionKey(state: BoardState): string {
-  const fenParts = toFen(state).split(' ');
-  const pocketsKey =
-    state.variant === 'crazyhouse'
-      ? `|${JSON.stringify(state.pockets)}`
-      : '';
-  return `${fenParts[0]} ${fenParts[1]} ${fenParts[2]} ${fenParts[3]}${pocketsKey}`;
+  let out = '';
+  const { board, castling, enPassant, turn, variant, pockets } = state;
+  for (let r = 0; r < 8; r++) {
+    const row = board[r];
+    let empty = 0;
+    for (let c = 0; c < 8; c++) {
+      const p = row[c];
+      if (!p) {
+        empty++;
+      } else {
+        if (empty > 0) {
+          out += empty;
+          empty = 0;
+        }
+        out += p.color === 'w' ? p.type.toUpperCase() : p.type;
+      }
+    }
+    if (empty > 0) out += empty;
+    if (r < 7) out += '/';
+  }
+  out += ` ${turn} `;
+  let cas = '';
+  if (castling.wK) cas += 'K';
+  if (castling.wQ) cas += 'Q';
+  if (castling.bK) cas += 'k';
+  if (castling.bQ) cas += 'q';
+  out += cas || '-';
+  out += enPassant ? ` ${FILES[enPassant[1]]}${8 - enPassant[0]}` : ' -';
+  if (variant === 'crazyhouse') {
+    const pw = pockets.w;
+    const pb = pockets.b;
+    out += `|${pw.p},${pw.n},${pw.b},${pw.r},${pw.q}/${pb.p},${pb.n},${pb.b},${pb.r},${pb.q}`;
+  }
+  return out;
 }
 
 function inside(r: number, c: number): boolean {
@@ -307,8 +425,9 @@ function inside(r: number, c: number): boolean {
 
 export function findKing(board: (Piece | null)[][], color: PieceColor): [number, number] | null {
   for (let r = 0; r < 8; r++) {
+    const row = board[r];
     for (let c = 0; c < 8; c++) {
-      const p = board[r][c];
+      const p = row[c];
       if (p && p.color === color && p.type === 'k') return [r, c];
     }
   }
@@ -330,45 +449,48 @@ export function isSquareAttacked(
 ): boolean {
   // Pawns
   const pawnDir = byColor === 'w' ? 1 : -1;
-  for (const dc of [-1, 1]) {
-    const pr = targetR + pawnDir;
-    const pc = targetC + dc;
-    if (inside(pr, pc)) {
-      const p = board[pr][pc];
-      if (p && p.color === byColor && p.type === 'p') return true;
+  const pr = targetR + pawnDir;
+  if (pr >= 0 && pr < 8) {
+    const pRow = board[pr];
+    if (targetC > 0) {
+      const pl = pRow[targetC - 1];
+      if (pl && pl.color === byColor && pl.type === 'p') return true;
+    }
+    if (targetC < 7) {
+      const prp = pRow[targetC + 1];
+      if (prp && prp.color === byColor && prp.type === 'p') return true;
     }
   }
   // Knights
-  const knightOffsets = [
-    [-2, -1], [-2, 1], [-1, -2], [-1, 2],
-    [1, -2], [1, 2], [2, -1], [2, 1],
-  ];
-  for (const [dr, dc] of knightOffsets) {
-    const nr = targetR + dr;
-    const nc = targetC + dc;
-    if (inside(nr, nc)) {
+  for (let i = 0; i < 8; i++) {
+    const nr = targetR + KNIGHT_OFFSETS[i][0];
+    const nc = targetC + KNIGHT_OFFSETS[i][1];
+    if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
       const p = board[nr][nc];
       if (p && p.color === byColor && p.type === 'n') return true;
     }
   }
   // King
   for (let dr = -1; dr <= 1; dr++) {
+    const kr = targetR + dr;
+    if (kr < 0 || kr >= 8) continue;
+    const kRow = board[kr];
     for (let dc = -1; dc <= 1; dc++) {
       if (dr === 0 && dc === 0) continue;
-      const kr = targetR + dr;
       const kc = targetC + dc;
-      if (inside(kr, kc)) {
-        const p = board[kr][kc];
+      if (kc >= 0 && kc < 8) {
+        const p = kRow[kc];
         if (p && p.color === byColor && p.type === 'k') return true;
       }
     }
   }
   // Orthogonals (Rook / Queen)
-  const ortho = [[-1, 0], [1, 0], [0, -1], [0, 1]];
-  for (const [dr, dc] of ortho) {
+  for (let i = 0; i < 4; i++) {
+    const dr = ORTHO_DIRS[i][0];
+    const dc = ORTHO_DIRS[i][1];
     let r = targetR + dr;
     let c = targetC + dc;
-    while (inside(r, c)) {
+    while (r >= 0 && r < 8 && c >= 0 && c < 8) {
       const p = board[r][c];
       if (p) {
         if (p.color === byColor && (p.type === 'r' || p.type === 'q')) return true;
@@ -379,11 +501,12 @@ export function isSquareAttacked(
     }
   }
   // Diagonals (Bishop / Queen)
-  const diag = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
-  for (const [dr, dc] of diag) {
+  for (let i = 0; i < 4; i++) {
+    const dr = DIAG_DIRS[i][0];
+    const dc = DIAG_DIRS[i][1];
     let r = targetR + dr;
     let c = targetC + dc;
-    while (inside(r, c)) {
+    while (r >= 0 && r < 8 && c >= 0 && c < 8) {
       const p = board[r][c];
       if (p) {
         if (p.color === byColor && (p.type === 'b' || p.type === 'q')) return true;
@@ -405,104 +528,106 @@ export function isInCheck(board: (Piece | null)[][], color: PieceColor, variant:
   return isSquareAttacked(board, k[0], k[1], enemy);
 }
 
-function generatePseudoMoves(state: BoardState): Move[] {
+function generatePseudoMoves(state: BoardState, capturesOnly = false): Move[] {
   const moves: Move[] = [];
   const { board, turn, variant, castling, enPassant, pockets } = state;
   const enemy: PieceColor = turn === 'w' ? 'b' : 'w';
-  const promoPieces: PieceType[] =
-    variant === 'antichess' ? ['q', 'r', 'b', 'n', 'k'] : ['q', 'r', 'b', 'n'];
+  const promoPieces = variant === 'antichess' ? PROMO_ANTICHESS : PROMO_STANDARD;
 
   for (let r = 0; r < 8; r++) {
+    const row = board[r];
     for (let c = 0; c < 8; c++) {
-      const p = board[r][c];
+      const p = row[c];
       if (!p || p.color !== turn) continue;
 
       if (p.type === 'p') {
         const dir = turn === 'w' ? -1 : 1;
         const startRow = turn === 'w' ? 6 : 1;
         const promoRow = turn === 'w' ? 0 : 7;
-        const canDouble = r === startRow || (variant === 'horde' && turn === 'w' && r === 7);
+        const nr = r + dir;
 
-        // Single step
-        if (inside(r + dir, c) && !board[r + dir][c]) {
-          if (r + dir === promoRow) {
-            for (const pr of promoPieces) {
-              moves.push({ from: [r, c], to: [r + dir, c], piece: 'p', color: turn, promotion: pr });
+        // Single step & promotion
+        if (nr >= 0 && nr < 8 && !board[nr][c]) {
+          if (nr === promoRow) {
+            for (let pi = 0; pi < promoPieces.length; pi++) {
+              moves.push({ from: [r, c], to: [nr, c], piece: 'p', color: turn, promotion: promoPieces[pi] });
             }
-          } else {
-            moves.push({ from: [r, c], to: [r + dir, c], piece: 'p', color: turn });
-            // Double step
-            if (canDouble && inside(r + dir * 2, c) && !board[r + dir * 2][c]) {
-              moves.push({ from: [r, c], to: [r + dir * 2, c], piece: 'p', color: turn });
+          } else if (!capturesOnly) {
+            moves.push({ from: [r, c], to: [nr, c], piece: 'p', color: turn });
+            const canDouble = r === startRow || (variant === 'horde' && turn === 'w' && r === 7);
+            const nnr = r + dir * 2;
+            if (canDouble && nnr >= 0 && nnr < 8 && !board[nnr][c]) {
+              moves.push({ from: [r, c], to: [nnr, c], piece: 'p', color: turn });
             }
           }
         }
         // Captures
-        for (const dc of [-1, 1]) {
-          const nr = r + dir;
-          const nc = c + dc;
-          if (!inside(nr, nc)) continue;
-          const target = board[nr][nc];
-          if (target && target.color === enemy) {
-            if (nr === promoRow) {
-              for (const pr of promoPieces) {
+        if (nr >= 0 && nr < 8) {
+          for (let dci = -1; dci <= 1; dci += 2) {
+            const nc = c + dci;
+            if (nc < 0 || nc >= 8) continue;
+            const target = board[nr][nc];
+            if (target && target.color === enemy) {
+              if (nr === promoRow) {
+                for (let pi = 0; pi < promoPieces.length; pi++) {
+                  moves.push({
+                    from: [r, c],
+                    to: [nr, nc],
+                    piece: 'p',
+                    color: turn,
+                    captured: target.type,
+                    promotion: promoPieces[pi],
+                  });
+                }
+              } else {
                 moves.push({
                   from: [r, c],
                   to: [nr, nc],
                   piece: 'p',
                   color: turn,
                   captured: target.type,
-                  promotion: pr,
                 });
               }
-            } else {
+            } else if (enPassant && enPassant[0] === nr && enPassant[1] === nc) {
               moves.push({
                 from: [r, c],
                 to: [nr, nc],
                 piece: 'p',
                 color: turn,
-                captured: target.type,
+                captured: 'p',
+                isEnPassant: true,
               });
             }
-          } else if (enPassant && enPassant[0] === nr && enPassant[1] === nc) {
-            moves.push({
-              from: [r, c],
-              to: [nr, nc],
-              piece: 'p',
-              color: turn,
-              captured: 'p',
-              isEnPassant: true,
-            });
           }
         }
       } else if (p.type === 'n') {
-        const offs = [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]];
-        for (const [dr, dc] of offs) {
-          const nr = r + dr;
-          const nc = c + dc;
-          if (!inside(nr, nc)) continue;
+        for (let i = 0; i < 8; i++) {
+          const nr = r + KNIGHT_OFFSETS[i][0];
+          const nc = c + KNIGHT_OFFSETS[i][1];
+          if (nr < 0 || nr >= 8 || nc < 0 || nc >= 8) continue;
           const t = board[nr][nc];
-          if (!t || t.color === enemy) {
-            moves.push({
-              from: [r, c],
-              to: [nr, nc],
-              piece: 'n',
-              color: turn,
-              captured: t ? t.type : undefined,
-            });
+          if (!t) {
+            if (!capturesOnly) {
+              moves.push({ from: [r, c], to: [nr, nc], piece: 'n', color: turn });
+            }
+          } else if (t.color === enemy) {
+            moves.push({ from: [r, c], to: [nr, nc], piece: 'n', color: turn, captured: t.type });
           }
         }
       } else if (p.type === 'b' || p.type === 'r' || p.type === 'q') {
-        const dirs: [number, number][] = [];
-        if (p.type === 'b' || p.type === 'q') dirs.push([-1, -1], [-1, 1], [1, -1], [1, 1]);
-        if (p.type === 'r' || p.type === 'q') dirs.push([-1, 0], [1, 0], [0, -1], [0, 1]);
-        for (const [dr, dc] of dirs) {
+        const startDir = p.type === 'r' ? 4 : 0;
+        const endDir = p.type === 'b' ? 4 : 8;
+        for (let d = startDir; d < endDir; d++) {
+          const dr = ALL_DIRS[d][0];
+          const dc = ALL_DIRS[d][1];
           let nr = r + dr;
           let nc = c + dc;
-          while (inside(nr, nc)) {
+          while (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
             const t = board[nr][nc];
             if (!t) {
-              moves.push({ from: [r, c], to: [nr, nc], piece: p.type, color: turn });
+              if (!capturesOnly) {
+                moves.push({ from: [r, c], to: [nr, nc], piece: p.type, color: turn });
+              }
             } else {
               if (t.color === enemy) {
                 moves.push({ from: [r, c], to: [nr, nc], piece: p.type, color: turn, captured: t.type });
@@ -515,30 +640,28 @@ function generatePseudoMoves(state: BoardState): Move[] {
         }
       } else if (p.type === 'k') {
         for (let dr = -1; dr <= 1; dr++) {
+          const nr = r + dr;
+          if (nr < 0 || nr >= 8) continue;
           for (let dc = -1; dc <= 1; dc++) {
             if (dr === 0 && dc === 0) continue;
-            const nr = r + dr;
             const nc = c + dc;
-            if (!inside(nr, nc)) continue;
+            if (nc < 0 || nc >= 8) continue;
             const t = board[nr][nc];
-            if (!t || t.color === enemy) {
-              if (variant === 'atomic' && t) continue; // Atomic kings cannot capture
-              moves.push({
-                from: [r, c],
-                to: [nr, nc],
-                piece: 'k',
-                color: turn,
-                captured: t ? t.type : undefined,
-              });
+            if (!t) {
+              if (!capturesOnly) {
+                moves.push({ from: [r, c], to: [nr, nc], piece: 'k', color: turn });
+              }
+            } else if (t.color === enemy) {
+              if (variant === 'atomic') continue; // Atomic kings cannot capture
+              moves.push({ from: [r, c], to: [nr, nc], piece: 'k', color: turn, captured: t.type });
             }
           }
         }
 
-        // Castling (not allowed in antichess or racingKings)
-        if (variant !== 'antichess' && variant !== 'racingKings') {
+        // Castling (not allowed in capturesOnly, antichess, or racingKings)
+        if (!capturesOnly && variant !== 'antichess' && variant !== 'racingKings') {
           const homeRow = turn === 'w' ? 7 : 0;
           if (r === homeRow) {
-            // Kingside
             const canK = turn === 'w' ? castling.wK : castling.bK;
             const rookKFile =
               turn === 'w'
@@ -546,11 +669,9 @@ function generatePseudoMoves(state: BoardState): Move[] {
                 : (castling.bKingsideRookFile ?? 7);
             if (canK && board[homeRow][rookKFile]?.type === 'r' && board[homeRow][rookKFile]?.color === turn) {
               if (canCastle(state, r, c, rookKFile, 6, 5)) {
-                const destCol = variant === 'chess960' ? 6 : 6;
-                moves.push({ from: [r, c], to: [homeRow, destCol], piece: 'k', color: turn, isCastle: 'K' });
+                moves.push({ from: [r, c], to: [homeRow, 6], piece: 'k', color: turn, isCastle: 'K' });
               }
             }
-            // Queenside
             const canQ = turn === 'w' ? castling.wQ : castling.bQ;
             const rookQFile =
               turn === 'w'
@@ -568,15 +689,16 @@ function generatePseudoMoves(state: BoardState): Move[] {
   }
 
   // Crazyhouse drops
-  if (variant === 'crazyhouse') {
+  if (!capturesOnly && variant === 'crazyhouse') {
     const pocket = pockets[turn];
-    const dropTypes: Exclude<PieceType, 'k'>[] = ['p', 'n', 'b', 'r', 'q'];
-    for (const dt of dropTypes) {
+    for (let dti = 0; dti < DROP_TYPES.length; dti++) {
+      const dt = DROP_TYPES[dti];
       if (pocket[dt] <= 0) continue;
       for (let r = 0; r < 8; r++) {
         if (dt === 'p' && (r === 0 || r === 7)) continue;
+        const row = board[r];
         for (let c = 0; c < 8; c++) {
-          if (!board[r][c]) {
+          if (!row[c]) {
             moves.push({
               from: null,
               to: [r, c],
@@ -757,9 +879,8 @@ export function applyMoveRaw(state: BoardState, move: Move): BoardState {
   return next;
 }
 
-export function getLegalMoves(state: BoardState): Move[] {
-  const pseudo = generatePseudoMoves(state);
-  const { variant, turn } = state;
+function filterLegalPseudoMoves(state: BoardState, pseudo: Move[]): Move[] {
+  const { variant, turn, board } = state;
   const enemy: PieceColor = turn === 'w' ? 'b' : 'w';
 
   if (variant === 'antichess') {
@@ -767,39 +888,78 @@ export function getLegalMoves(state: BoardState): Move[] {
     return captures.length > 0 ? captures : pseudo;
   }
 
+  if (variant === 'horde' && turn === 'w') {
+    return pseudo;
+  }
+
+  const fastInPlace = variant !== 'atomic' && variant !== 'racingKings';
+  const myKing = fastInPlace ? findKing(board, turn) : null;
   const legal: Move[] = [];
-  for (const m of pseudo) {
+
+  for (let i = 0; i < pseudo.length; i++) {
+    const m = pseudo[i];
+
+    if (fastInPlace && !m.isCastle) {
+      if (!myKing) {
+        legal.push(m);
+        continue;
+      }
+      const tr = m.to[0];
+      const tc = m.to[1];
+      if (m.isDrop) {
+        board[tr][tc] = { color: turn, type: m.piece };
+        const ok = !isSquareAttacked(board, myKing[0], myKing[1], enemy);
+        board[tr][tc] = null;
+        if (ok) legal.push(m);
+        continue;
+      }
+      const fr = m.from![0];
+      const fc = m.from![1];
+      const savedFrom = board[fr][fc];
+      const savedTo = board[tr][tc];
+      let epRow = -1;
+      let savedEp: Piece | null = null;
+      if (m.isEnPassant) {
+        epRow = turn === 'w' ? tr + 1 : tr - 1;
+        savedEp = board[epRow][tc];
+        board[epRow][tc] = null;
+      }
+      board[fr][fc] = null;
+      board[tr][tc] = savedFrom;
+      const kr = m.piece === 'k' ? tr : myKing[0];
+      const kc = m.piece === 'k' ? tc : myKing[1];
+      const ok = !isSquareAttacked(board, kr, kc, enemy);
+      board[fr][fc] = savedFrom;
+      board[tr][tc] = savedTo;
+      if (epRow !== -1) board[epRow][tc] = savedEp;
+      if (ok) legal.push(m);
+      continue;
+    }
+
     const next = applyMoveRaw(state, m);
 
     if (variant === 'atomic') {
-      const myKing = findKing(next.board, turn);
-      if (!myKing) continue; // Cannot blow up own king
+      const mk = findKing(next.board, turn);
+      if (!mk) continue;
       const oppKing = findKing(next.board, enemy);
       if (!oppKing) {
-        legal.push(m); // Blew up opponent king = instant win
+        legal.push(m);
         continue;
       }
       if (kingsAdjacent(next.board)) {
-        legal.push(m); // Adjacent kings are immune to check in atomic
+        legal.push(m);
         continue;
       }
-      if (!isInCheck(next.board, turn, variant)) {
+      if (!isSquareAttacked(next.board, mk[0], mk[1], enemy)) {
         legal.push(m);
       }
       continue;
     }
 
     if (variant === 'racingKings') {
-      // Neither side may be in check!
       if (isInCheck(next.board, turn, variant) || isInCheck(next.board, enemy, variant)) {
         continue;
       }
-      legal.push(m);
-      continue;
-    }
-
-    if (variant === 'horde' && turn === 'w') {
-      // White has no king in Horde
       legal.push(m);
       continue;
     }
@@ -809,6 +969,14 @@ export function getLegalMoves(state: BoardState): Move[] {
     }
   }
   return legal;
+}
+
+export function getLegalMoves(state: BoardState): Move[] {
+  return filterLegalPseudoMoves(state, generatePseudoMoves(state, false));
+}
+
+export function getLegalCapturesAndPromotions(state: BoardState): Move[] {
+  return filterLegalPseudoMoves(state, generatePseudoMoves(state, true));
 }
 
 export function moveToUci(m: Move): string {
@@ -936,30 +1104,31 @@ export function hasInsufficientMaterial(state: BoardState): boolean {
   return false;
 }
 
-export function evaluateGameResult(
-  state: BoardState,
-  historyKeys?: string[]
-): GameResult | null {
+export function checkInstantVariantTerminal(state: BoardState): GameResult | null {
   const { variant, board, turn, checksGiven } = state;
 
-  // Variant instant win checks
+  if (variant === 'standard' || variant === 'chess960' || variant === 'crazyhouse') {
+    return null;
+  }
+
   if (variant === 'atomic') {
     const wk = findKing(board, 'w');
     const bk = findKing(board, 'b');
     if (!bk) return { status: 'variant_win', winner: 'w', reason: 'Black king exploded' };
     if (!wk) return { status: 'variant_win', winner: 'b', reason: 'White king exploded' };
+    return null;
   }
 
   if (variant === 'kingOfTheHill') {
-    const center = ['d4', 'd5', 'e4', 'e5'];
     const wk = findKing(board, 'w');
     const bk = findKing(board, 'b');
-    if (wk && center.includes(coordToSq(wk[0], wk[1]))) {
+    if (wk && (wk[0] === 3 || wk[0] === 4) && (wk[1] === 3 || wk[1] === 4)) {
       return { status: 'variant_win', winner: 'w', reason: 'White reached the center hill' };
     }
-    if (bk && center.includes(coordToSq(bk[0], bk[1]))) {
+    if (bk && (bk[0] === 3 || bk[0] === 4) && (bk[1] === 3 || bk[1] === 4)) {
       return { status: 'variant_win', winner: 'b', reason: 'Black reached the center hill' };
     }
+    return null;
   }
 
   if (variant === 'threeCheck') {
@@ -969,31 +1138,35 @@ export function evaluateGameResult(
     if (checksGiven.b >= 3) {
       return { status: 'variant_win', winner: 'b', reason: 'Black delivered 3 checks' };
     }
+    return null;
   }
 
   if (variant === 'horde') {
-    let whitePieces = 0;
     for (let r = 0; r < 8; r++) {
+      const row = board[r];
       for (let c = 0; c < 8; c++) {
-        if (board[r][c]?.color === 'w') whitePieces++;
+        if (row[c]?.color === 'w') return null;
       }
     }
-    if (whitePieces === 0) {
-      return { status: 'variant_win', winner: 'b', reason: 'All White horde pieces eliminated' };
-    }
+    return { status: 'variant_win', winner: 'b', reason: 'All White horde pieces eliminated' };
   }
 
   if (variant === 'antichess') {
     let wCount = 0;
     let bCount = 0;
     for (let r = 0; r < 8; r++) {
+      const row = board[r];
       for (let c = 0; c < 8; c++) {
-        if (board[r][c]?.color === 'w') wCount++;
-        if (board[r][c]?.color === 'b') bCount++;
+        const p = row[c];
+        if (!p) continue;
+        if (p.color === 'w') wCount++;
+        else bCount++;
+        if (wCount > 0 && bCount > 0) return null;
       }
     }
     if (wCount === 0) return { status: 'variant_win', winner: 'w', reason: 'White lost all pieces' };
     if (bCount === 0) return { status: 'variant_win', winner: 'b', reason: 'Black lost all pieces' };
+    return null;
   }
 
   if (variant === 'racingKings') {
@@ -1007,12 +1180,10 @@ export function evaluateGameResult(
     if (bOn8) {
       return { status: 'variant_win', winner: 'b', reason: 'Black king reached the 8th rank' };
     }
-    // White reached 8th rank: if Black is not able to reach on this reply, White wins; if turn === 'w', Black already played!
     if (wOn8 && turn === 'w') {
       return { status: 'variant_win', winner: 'w', reason: 'White king reached the 8th rank' };
     }
     if (wOn8 && turn === 'b') {
-      // Check if Black has any move to rank 8
       const bMoves = getLegalMoves(state);
       const canReach = bMoves.some((m) => m.piece === 'k' && m.to[0] === 0);
       if (!canReach) {
@@ -1020,6 +1191,18 @@ export function evaluateGameResult(
       }
     }
   }
+
+  return null;
+}
+
+export function evaluateGameResult(
+  state: BoardState,
+  historyKeys?: string[]
+): GameResult | null {
+  const { variant, board, turn } = state;
+
+  const instant = checkInstantVariantTerminal(state);
+  if (instant) return instant;
 
   const legal = getLegalMoves(state);
   if (legal.length === 0) {

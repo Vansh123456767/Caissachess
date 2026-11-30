@@ -830,11 +830,17 @@ async function startServer() {
   function getRazorpayConfig() {
     const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
     const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
-    const enabled = keyId.length > 0 && keySecret.length > 0;
-    const partial = (keyId.length > 0) !== (keySecret.length > 0);
+    const validKeyFormat = /^rzp_(live|test)_[A-Za-z0-9]{6,}$/.test(keyId);
+    const validSecretFormat = keySecret.length >= 8 && !/^your_|placeholder|example/i.test(keySecret);
+    const enabled = validKeyFormat && validSecretFormat;
+    const isLiveKey = keyId.startsWith('rzp_live_');
+    const partial =
+      (keyId.length > 0 || keySecret.length > 0) &&
+      !enabled &&
+      isLiveKey;
     const mode: 'live' | 'test' | 'sandbox' = !enabled
       ? 'sandbox'
-      : keyId.startsWith('rzp_live_')
+      : isLiveKey
       ? 'live'
       : 'test';
     return { keyId, keySecret, enabled, partial, mode };
@@ -850,7 +856,7 @@ async function startServer() {
     }
     const verified = verifyToken(token);
     if (!verified) {
-      res.status(401).json({ error: 'Invalid or expired session' });
+      res.status(401).json({ error: 'Your session expired. Sign in again or retry checkout as guest.' });
       return { ok: false };
     }
     return { ok: true, user: verified.user };
@@ -889,7 +895,7 @@ async function startServer() {
     if (cfg.partial) {
       res.status(503).json({
         error:
-          'Razorpay is partially configured. Set both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in AI Studio Secrets.',
+          'Razorpay live configuration is incomplete. Set both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Secrets.',
       });
       return;
     }
@@ -919,7 +925,42 @@ async function startServer() {
           id?: string;
           error?: { description?: string };
         };
-        if (!rzpResp.ok || !rzpData?.id) {
+        if (rzpResp.ok && rzpData?.id) {
+          const order: StoredPaymentOrder = {
+            orderId,
+            orderToken,
+            userId: ownerId,
+            plan,
+            amountInr,
+            currency: 'INR',
+            provider: 'razorpay',
+            status: 'pending',
+            razorpayOrderId: rzpData.id,
+            createdAt: new Date().toISOString(),
+          };
+          store.payments.push(order);
+          if (store.payments.length > 1000) {
+            const paid = store.payments.filter((p) => p.status === 'paid');
+            const pending = store.payments.filter((p) => p.status === 'pending').slice(-300);
+            store.payments = [...paid.slice(-700), ...pending];
+          }
+          saveStore(store);
+
+          res.status(201).json({
+            orderId: order.orderId,
+            orderToken: order.orderToken,
+            plan: order.plan,
+            amountInr: order.amountInr,
+            currency: order.currency,
+            provider: order.provider,
+            razorpayOrderId: rzpData.id,
+            razorpayKeyId: cfg.keyId,
+            razorpayMode: cfg.mode === 'live' ? 'live' : 'test',
+          });
+          return;
+        }
+
+        if (cfg.mode === 'live') {
           res.status(502).json({
             error:
               rzpData?.error?.description ||
@@ -927,42 +968,12 @@ async function startServer() {
           });
           return;
         }
-
-        const order: StoredPaymentOrder = {
-          orderId,
-          orderToken,
-          userId: ownerId,
-          plan,
-          amountInr,
-          currency: 'INR',
-          provider: 'razorpay',
-          status: 'pending',
-          razorpayOrderId: rzpData.id,
-          createdAt: new Date().toISOString(),
-        };
-        store.payments.push(order);
-        if (store.payments.length > 1000) {
-          const paid = store.payments.filter((p) => p.status === 'paid');
-          const pending = store.payments.filter((p) => p.status === 'pending').slice(-300);
-          store.payments = [...paid.slice(-700), ...pending];
-        }
-        saveStore(store);
-
-        res.status(201).json({
-          orderId: order.orderId,
-          orderToken: order.orderToken,
-          plan: order.plan,
-          amountInr: order.amountInr,
-          currency: order.currency,
-          provider: order.provider,
-          razorpayOrderId: rzpData.id,
-          razorpayKeyId: cfg.keyId,
-          razorpayMode: cfg.mode === 'live' ? 'live' : 'test',
-        });
-        return;
+        // In test mode, fall through to built-in sandbox checkout if test API keys fail authentication
       } catch {
-        res.status(502).json({ error: 'Unable to connect to Razorpay API to create order.' });
-        return;
+        if (cfg.mode === 'live') {
+          res.status(502).json({ error: 'Unable to connect to Razorpay API to create order.' });
+          return;
+        }
       }
     }
 

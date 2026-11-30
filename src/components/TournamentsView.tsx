@@ -50,6 +50,18 @@ interface TournamentsViewProps {
   authUser: AuthUser | null;
   authToken: string | null;
   onOpenAuth: (mode?: 'login' | 'register') => void;
+  initialTournamentId?: string | null;
+  onActiveTournamentChange?: (
+    info: {
+      id: string;
+      name: string;
+      format: 'arena' | 'swiss';
+      isTeamBattle?: boolean;
+      variant: ChessVariant;
+      timeControl: string;
+      playersCount: number;
+    } | null
+  ) => void;
 }
 
 const TIME_CONTROLS = ['1+0', '3+0', '3+2', '5+3', '10+0', '10+5', '15+10'];
@@ -199,6 +211,8 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   authUser,
   authToken,
   onOpenAuth,
+  initialTournamentId = null,
+  onActiveTournamentChange,
 }) => {
   const [formatFilter, setFormatFilter] = useState<'arena' | 'swiss' | 'team_battle' | 'knockout'>('arena');
   const [lobbyTab, setLobbyTab] = useState<'standings' | 'pairings' | 'crosstable' | 'chat'>('standings');
@@ -223,7 +237,8 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   const [tournaments, setTournaments] = useState<Tournament[]>(() =>
     createSeedTournaments(effectiveUsername, isUserBot)
   );
-  const [activeId, setActiveId] = useState<string>('arena-blitz');
+  const [activeId, setActiveId] = useState<string>(initialTournamentId || 'arena-blitz');
+  const appliedInitialTournamentRef = useRef<string | null>(null);
   const [createOpen, setCreateOpen] = useState<boolean>(false);
 
   // Hourly Arena Countdown & Hall of Fame
@@ -455,7 +470,49 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     tournaments.find((t) => t.id === activeId) || visibleTournaments[0] || tournaments[0];
 
   useEffect(() => {
+    if (!initialTournamentId || appliedInitialTournamentRef.current === initialTournamentId) return;
+    const match = tournaments.find((t) => t.id === initialTournamentId);
+    if (!match) return;
+    appliedInitialTournamentRef.current = initialTournamentId;
+    setActiveId(match.id);
+    setFormatFilter(match.isTeamBattle ? 'team_battle' : match.format === 'swiss' ? 'swiss' : 'arena');
+  }, [initialTournamentId, tournaments]);
+
+  useEffect(() => {
+    if (!onActiveTournamentChange) return;
+    if (activeTournament) {
+      onActiveTournamentChange({
+        id: activeTournament.id,
+        name: activeTournament.name,
+        format: activeTournament.format,
+        isTeamBattle: activeTournament.isTeamBattle,
+        variant: activeTournament.variant,
+        timeControl: activeTournament.timeControl,
+        playersCount: activeTournament.players.length,
+      });
+    } else {
+      onActiveTournamentChange(null);
+    }
+  }, [
+    activeTournament?.id,
+    activeTournament?.name,
+    activeTournament?.format,
+    activeTournament?.isTeamBattle,
+    activeTournament?.variant,
+    activeTournament?.timeControl,
+    activeTournament?.players.length,
+    onActiveTournamentChange,
+  ]);
+
+  useEffect(() => {
     if (formatFilter === 'knockout') return;
+    if (
+      initialTournamentId &&
+      appliedInitialTournamentRef.current !== initialTournamentId &&
+      tournaments.some((t) => t.id === initialTournamentId)
+    ) {
+      return;
+    }
     const matchesCurrentFilter =
       activeTournament &&
       (formatFilter === 'team_battle'
@@ -469,7 +526,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       );
       if (firstMatch) setActiveId(firstMatch.id);
     }
-  }, [formatFilter, activeTournament, tournaments]);
+  }, [formatFilter, activeTournament, tournaments, initialTournamentId]);
 
   const sortedStandings = useMemo(() => {
     if (!activeTournament) return [];

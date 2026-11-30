@@ -83,6 +83,18 @@ interface PlayViewProps {
   initialSpectateRoomId?: string | null;
   defeatedBossIds?: string[];
   onClearChallenge?: () => void;
+  onShareStateChange?: (info: {
+    liveRoom?: {
+      roomId: string;
+      variant: ChessVariant;
+      timeControl: string;
+      status: 'waiting' | 'active' | 'finished';
+    } | null;
+    variant: ChessVariant;
+    fen: string;
+    gameActive: boolean;
+    opponentLabel?: string | null;
+  }) => void;
   onGameCompleted: (record: GameRecord, meta?: { isWild?: boolean; bossId?: string }) => void;
   onArcadeReward?: (xp: number, coins: number, label: string) => void;
   onApplyRatingDelta?: (category: RatingCategory, delta: number) => void;
@@ -162,11 +174,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
   initialSpectateRoomId = null,
   defeatedBossIds = [],
   onClearChallenge,
+  onShareStateChange,
   onGameCompleted,
   onArcadeReward,
   onApplyRatingDelta,
   onSendToAnalysis,
 }) => {
+  const [activeLiveRoomInfo, setActiveLiveRoomInfo] = useState<{
+    roomId: string;
+    variant: ChessVariant;
+    timeControl: string;
+    status: 'waiting' | 'active' | 'finished';
+  } | null>(null);
   const [subTab, setSubTab] = useState<PlaySubTab>(
     initialChallengeRoomId || initialSpectateRoomId
       ? 'live'
@@ -285,6 +304,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setGameActive(true);
     }
   }, [initialFen, initialVariant]);
+
+  useEffect(() => {
+    if (!onShareStateChange) return;
+    onShareStateChange({
+      liveRoom: subTab === 'live' ? activeLiveRoomInfo : null,
+      variant: boardState.variant,
+      fen: toFen(boardState),
+      gameActive,
+      opponentLabel,
+    });
+  }, [subTab, activeLiveRoomInfo, boardState, gameActive, opponentLabel, onShareStateChange]);
 
   const applyCustomTimeControl = (mins: number, inc: number) => {
     const baseSec = Math.round(mins * 60);
@@ -1139,6 +1169,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           initialChallengeRoomId={initialChallengeRoomId}
           initialSpectateRoomId={initialSpectateRoomId}
           onClearExternalRoom={onClearChallenge}
+          onActiveRoomChange={setActiveLiveRoomInfo}
           onGameCompleted={(rec) => onGameCompleted(rec)}
           onPredictionWin={(coins, label) => onArcadeReward?.(15, coins, label)}
         />

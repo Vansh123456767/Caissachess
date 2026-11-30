@@ -19,7 +19,9 @@ import {
   coordToSq,
   createInitialState,
   exportPgn,
+  getLegalMoves,
   makeMove,
+  moveToUci,
   parseFen,
   parsePgn,
   sanToMove,
@@ -31,9 +33,11 @@ import {
   analyzePositionMultiPv,
   computeBoardControlHeatmap,
   EngineLine,
+  finalizeGameAnalysis,
   findHangingSquares,
   findThreatLine,
   formatEval,
+  type PositionEvalSnapshot,
   probeTablebase,
 } from '../engine/aiSearch';
 import type { AnalysisWorkerResponse } from '../engine/analysisWorker';
@@ -56,10 +60,12 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  ChevronUp,
   Copy,
   Cpu,
   Download,
@@ -81,6 +87,7 @@ import {
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 
 interface AnalysisViewProps {
@@ -96,6 +103,7 @@ interface AnalysisViewProps {
   onPlayFromPosition: (fen: string, variant: ChessVariant) => void;
   onImportGameRecord: (record: GameRecord) => void;
   onAnalysisCompleted?: () => void;
+  onActivePositionChange?: (info: { variant: ChessVariant; fen: string }) => void;
   planTier: PlanTier;
   dailyUsage: DailyQuotaUsage;
   onConsumeAnalysisQuota: () => Promise<{ allowed: boolean; error?: string }>;
@@ -103,6 +111,71 @@ interface AnalysisViewProps {
 }
 
 type AnalysisSubTab = 'board' | 'editor' | 'explorer' | 'tablebase';
+
+const ENGINE_SETTINGS_STORAGE_KEY = 'caissa_engine_settings_v1';
+
+const MAX_ENGINE_THREADS =
+  typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
+    ? Math.min(8, Math.max(1, navigator.hardwareConcurrency))
+    : 4;
+
+interface StoredEngineSettings {
+  depth: number;
+  multiPv: number;
+  threads: number;
+  progressive: boolean;
+  elo: number;
+}
+
+function getDefaultEngineSettings(): StoredEngineSettings {
+  return {
+    depth: 4,
+    multiPv: 3,
+    threads: Math.min(4, MAX_ENGINE_THREADS),
+    progressive: true,
+    elo: 2600,
+  };
+}
+
+function getEloTierLabel(elo: number): string {
+  if (elo >= 2500) return 'Max';
+  if (elo >= 2200) return 'Master';
+  if (elo >= 1800) return 'Expert';
+  if (elo >= 1400) return 'Club';
+  if (elo >= 1000) return 'Casual';
+  return 'Beginner';
+}
+
+function loadEngineSettings(): StoredEngineSettings {
+  const defaults = getDefaultEngineSettings();
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(ENGINE_SETTINGS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<StoredEngineSettings>;
+    return {
+      depth:
+        typeof parsed.depth === 'number' && Number.isFinite(parsed.depth)
+          ? Math.max(1, Math.min(6, Math.round(parsed.depth)))
+          : defaults.depth,
+      multiPv:
+        typeof parsed.multiPv === 'number' && Number.isFinite(parsed.multiPv)
+          ? Math.max(1, Math.min(5, Math.round(parsed.multiPv)))
+          : defaults.multiPv,
+      threads:
+        typeof parsed.threads === 'number' && Number.isFinite(parsed.threads)
+          ? Math.max(1, Math.min(MAX_ENGINE_THREADS, Math.round(parsed.threads)))
+          : defaults.threads,
+      progressive: typeof parsed.progressive === 'boolean' ? parsed.progressive : defaults.progressive,
+      elo:
+        typeof parsed.elo === 'number' && Number.isFinite(parsed.elo)
+          ? Math.max(600, Math.min(2600, Math.round(parsed.elo / 100) * 100))
+          : defaults.elo,
+    };
+  } catch {
+    return defaults;
+  }
+}
 
 function buildCoachExplanation(m: AnalyzedMove): string {
   const best = m.bestMoveSan;
@@ -135,6 +208,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   onPlayFromPosition,
   onImportGameRecord,
   onAnalysisCompleted,
+  onActivePositionChange,
   planTier,
   dailyUsage,
   onConsumeAnalysisQuota,
@@ -152,10 +226,15 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [ply, setPly] = useState<number>(incomingPayload?.moves ? incomingPayload.moves.length : 0);
   const [flipped, setFlipped] = useState(false);
 
-  // Engine state
+  // Engine state (persisted settings for responsiveness & resource control)
+  const initialEngineSettings = useMemo(() => loadEngineSettings(), []);
   const [engineEnabled, setEngineEnabled] = useState(true);
-  const [engineDepth, setEngineDepth] = useState(4);
-  const [multiPvCount, setMultiPvCount] = useState(3);
+  const [engineDepth, setEngineDepth] = useState(initialEngineSettings.depth);
+  const [multiPvCount, setMultiPvCount] = useState(initialEngineSettings.multiPv);
+  const [engineThreads, setEngineThreads] = useState(initialEngineSettings.threads);
+  const [progressiveEval, setProgressiveEval] = useState(initialEngineSettings.progressive);
+  const [engineElo, setEngineElo] = useState(initialEngineSettings.elo);
+  const [showEngineSettings, setShowEngineSettings] = useState(true);
   const [showBestArrow, setShowBestArrow] = useState(true);
   const [showThreat, setShowThreat] = useState(false);
   const [lines, setLines] = useState<EngineLine[]>([]);
@@ -181,12 +260,31 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [replayCardPlaying, setReplayCardPlaying] = useState(true);
 
   const liveWorkerRef = useRef<Worker | null>(null);
+  const livePoolRef = useRef<Worker[]>([]);
   const reviewWorkerRef = useRef<Worker | null>(null);
+  const reviewPoolRef = useRef<Worker[]>([]);
   const liveReqIdRef = useRef(0);
   const reviewReqIdRef = useRef(0);
   const liveCacheRef = useRef<Map<string, { lines: EngineLine[]; threat: EngineLine | null }>>(
     new Map()
   );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        ENGINE_SETTINGS_STORAGE_KEY,
+        JSON.stringify({
+          depth: engineDepth,
+          multiPv: multiPvCount,
+          threads: engineThreads,
+          progressive: progressiveEval,
+          elo: engineElo,
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [engineDepth, multiPvCount, engineThreads, progressiveEval, engineElo]);
 
   const normUsage = useMemo(() => normalizeQuotaUsage(dailyUsage), [dailyUsage]);
   const planLimits = useMemo(() => getPlanLimits(planTier), [planTier]);
@@ -227,8 +325,12 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     return () => {
       liveWorkerRef.current?.terminate();
       liveWorkerRef.current = null;
+      livePoolRef.current.forEach((w) => w.terminate());
+      livePoolRef.current = [];
       reviewWorkerRef.current?.terminate();
       reviewWorkerRef.current = null;
+      reviewPoolRef.current.forEach((w) => w.terminate());
+      reviewPoolRef.current = [];
     };
   }, []);
 
@@ -273,6 +375,10 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   }, [activeVariation, activeVarBranch, fens, ply, initialFen]);
 
   const currentState = useMemo(() => parseFen(currentFen, variant), [currentFen, variant]);
+
+  useEffect(() => {
+    onActivePositionChange?.({ variant, fen: currentFen });
+  }, [variant, currentFen, onActivePositionChange]);
 
   // Auto-replay timer
   useEffect(() => {
@@ -357,7 +463,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [moves.length, subTab, showPgnModal, activeVariation, activeVarBranch, engineEnabled, lines]);
 
-  // Run Multi-PV + Threat analysis off the main UI thread via Web Worker with LRU caching
+  // Run Multi-PV + Threat analysis off the main UI thread via single or multi-worker pool with LRU caching
   useEffect(() => {
     if (!engineEnabled) {
       setLines([]);
@@ -366,7 +472,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
       return;
     }
 
-    const cacheKey = `${currentFen}|${variant}|${engineDepth}|${multiPvCount}|${showThreat ? 1 : 0}`;
+    const cacheKey = `${currentFen}|${variant}|${engineDepth}|${multiPvCount}|${showThreat ? 1 : 0}|${engineElo}`;
     const cached = liveCacheRef.current.get(cacheKey);
     if (cached) {
       setLines(cached.lines);
@@ -378,16 +484,27 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     const reqId = ++liveReqIdRef.current;
     setEngineComputing(true);
 
-    const runFallback = () => {
-      const stateSnapshot = parseFen(currentFen, variant);
-      const computed = analyzePositionMultiPv(stateSnapshot, multiPvCount, engineDepth);
-      const threat = showThreat ? findThreatLine(stateSnapshot, engineDepth) : null;
-      if (liveReqIdRef.current !== reqId) return;
+    const storeCache = (computed: EngineLine[], threat: EngineLine | null) => {
       if (liveCacheRef.current.size > 250) {
         const firstKey = liveCacheRef.current.keys().next().value;
         if (firstKey) liveCacheRef.current.delete(firstKey);
       }
       liveCacheRef.current.set(cacheKey, { lines: computed, threat });
+    };
+
+    const runFallback = () => {
+      const stateSnapshot = parseFen(currentFen, variant);
+      const computed = analyzePositionMultiPv(
+        stateSnapshot,
+        multiPvCount,
+        engineDepth,
+        undefined,
+        undefined,
+        engineElo
+      );
+      const threat = showThreat ? findThreatLine(stateSnapshot, engineDepth) : null;
+      if (liveReqIdRef.current !== reqId) return;
+      storeCache(computed, threat);
       setLines(computed);
       setThreatLine(threat);
       setEngineComputing(false);
@@ -398,43 +515,165 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
         runFallback();
         return;
       }
+
+      const stateSnapshot = parseFen(currentFen, variant);
+      const legalRootMoves = getLegalMoves(stateSnapshot);
+      const canParallelSplit =
+        engineThreads > 1 &&
+        engineDepth >= 3 &&
+        engineElo >= 1400 &&
+        legalRootMoves.length >= 2;
+
       try {
-        if (!liveWorkerRef.current) {
-          liveWorkerRef.current = new Worker(
-            new URL('../engine/analysisWorker.ts', import.meta.url),
-            { type: 'module' }
+        if (!canParallelSplit) {
+          if (!liveWorkerRef.current) {
+            liveWorkerRef.current = new Worker(
+              new URL('../engine/analysisWorker.ts', import.meta.url),
+              { type: 'module' }
+            );
+          }
+          const worker = liveWorkerRef.current;
+          worker.onmessage = (ev: MessageEvent<AnalysisWorkerResponse>) => {
+            const msg = ev.data;
+            if (msg.id !== liveReqIdRef.current) return;
+            if (msg.type === 'multiPvProgress') {
+              setLines(msg.lines);
+              setThreatLine(msg.threat);
+            } else if (msg.type === 'multiPvResult') {
+              storeCache(msg.lines, msg.threat);
+              setLines(msg.lines);
+              setThreatLine(msg.threat);
+              setEngineComputing(false);
+            }
+          };
+          worker.onerror = () => {
+            liveWorkerRef.current?.terminate();
+            liveWorkerRef.current = null;
+            runFallback();
+          };
+          worker.postMessage({
+            id: reqId,
+            type: 'multiPv',
+            fen: currentFen,
+            variant,
+            depth: engineDepth,
+            numLines: multiPvCount,
+            includeThreat: showThreat,
+            progressive: progressiveEval,
+            elo: engineElo,
+          });
+          return;
+        }
+
+        // Parallel root-move splitting across pooled workers
+        const workerCount = Math.min(engineThreads, legalRootMoves.length);
+        while (livePoolRef.current.length < workerCount) {
+          livePoolRef.current.push(
+            new Worker(new URL('../engine/analysisWorker.ts', import.meta.url), {
+              type: 'module',
+            })
           );
         }
-        const worker = liveWorkerRef.current;
-        worker.onmessage = (ev: MessageEvent<AnalysisWorkerResponse>) => {
-          const msg = ev.data;
-          if (msg.type === 'multiPvResult' && msg.id === liveReqIdRef.current) {
-            if (liveCacheRef.current.size > 250) {
-              const firstKey = liveCacheRef.current.keys().next().value;
-              if (firstKey) liveCacheRef.current.delete(firstKey);
+        while (livePoolRef.current.length > workerCount) {
+          const extra = livePoolRef.current.pop();
+          extra?.terminate();
+        }
+
+        // Partition root moves round-robin so tactical captures/checks are spread evenly
+        const buckets: string[][] = Array.from({ length: workerCount }, () => []);
+        for (let i = 0; i < legalRootMoves.length; i++) {
+          buckets[i % workerCount].push(moveToUci(legalRootMoves[i]));
+        }
+
+        const sliceResults: EngineLine[][] = Array.from({ length: workerCount }, () => []);
+        let completedCount = 0;
+        let resolvedThreat: EngineLine | null = null;
+        let failed = false;
+        let poolFinished = false;
+
+        // Optional instant Depth-2 progressive preview on liveWorkerRef while parallel pool computes full depth
+        if (progressiveEval) {
+          try {
+            if (!liveWorkerRef.current) {
+              liveWorkerRef.current = new Worker(
+                new URL('../engine/analysisWorker.ts', import.meta.url),
+                { type: 'module' }
+              );
             }
-            liveCacheRef.current.set(cacheKey, {
-              lines: msg.lines,
-              threat: msg.threat,
+            liveWorkerRef.current.onmessage = (ev: MessageEvent<AnalysisWorkerResponse>) => {
+              const msg = ev.data;
+              if (msg.id !== liveReqIdRef.current || poolFinished || failed) return;
+              if (msg.type === 'multiPvResult') {
+                setLines(msg.lines);
+                if (showThreat) setThreatLine(msg.threat);
+              }
+            };
+            liveWorkerRef.current.postMessage({
+              id: reqId,
+              type: 'multiPv',
+              fen: currentFen,
+              variant,
+              depth: 2,
+              numLines: multiPvCount,
+              includeThreat: showThreat,
+              progressive: false,
+              elo: engineElo,
             });
-            setLines(msg.lines);
-            setThreatLine(msg.threat);
-            setEngineComputing(false);
+          } catch {
+            // ignore preview errors; deep pool handles final result
           }
-        };
-        worker.onerror = () => {
-          liveWorkerRef.current?.terminate();
-          liveWorkerRef.current = null;
-          runFallback();
-        };
-        worker.postMessage({
-          id: reqId,
-          type: 'multiPv',
-          fen: currentFen,
-          variant,
-          depth: engineDepth,
-          numLines: multiPvCount,
-          includeThreat: showThreat,
+        }
+
+        livePoolRef.current.forEach((worker, idx) => {
+          worker.onmessage = (ev: MessageEvent<AnalysisWorkerResponse>) => {
+            const msg = ev.data;
+            if (msg.id !== liveReqIdRef.current || failed) return;
+            if (msg.type === 'multiPvResult') {
+              sliceResults[idx] = msg.lines;
+              if (idx === 0 && showThreat) {
+                resolvedThreat = msg.threat;
+              }
+              completedCount += 1;
+              if (completedCount === workerCount) {
+                poolFinished = true;
+                const merged = sliceResults.flat();
+                merged.sort((a, b) => {
+                  if (typeof a.sortScore === 'number' && typeof b.sortScore === 'number') {
+                    return b.sortScore - a.sortScore;
+                  }
+                  return stateSnapshot.turn === 'w' ? b.evalCp - a.evalCp : a.evalCp - b.evalCp;
+                });
+                const topLines = merged.slice(0, multiPvCount).map((line, rankIdx) => ({
+                  ...line,
+                  rank: rankIdx + 1,
+                }));
+                const finalThreat = showThreat ? resolvedThreat : null;
+                storeCache(topLines, finalThreat);
+                setLines(topLines);
+                setThreatLine(finalThreat);
+                setEngineComputing(false);
+              }
+            }
+          };
+          worker.onerror = () => {
+            if (failed || liveReqIdRef.current !== reqId) return;
+            failed = true;
+            livePoolRef.current.forEach((w) => w.terminate());
+            livePoolRef.current = [];
+            runFallback();
+          };
+          worker.postMessage({
+            id: reqId,
+            type: 'multiPv',
+            fen: currentFen,
+            variant,
+            depth: engineDepth,
+            numLines: multiPvCount,
+            includeThreat: idx === 0 ? showThreat : false,
+            progressive: false,
+            rootMoveUcis: buckets[idx],
+            elo: engineElo,
+          });
         });
       } catch {
         runFallback();
@@ -442,7 +681,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     }, 35);
 
     return () => window.clearTimeout(timer);
-  }, [currentFen, variant, engineEnabled, engineDepth, multiPvCount, showThreat]);
+  }, [currentFen, variant, engineEnabled, engineDepth, multiPvCount, engineThreads, progressiveEval, engineElo, showThreat]);
 
   const handleBoardMove = (mv: Move) => {
     // Mistake drill mode verification
@@ -618,6 +857,8 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     reviewReqIdRef.current++;
     reviewWorkerRef.current?.terminate();
     reviewWorkerRef.current = null;
+    reviewPoolRef.current.forEach((w) => w.terminate());
+    reviewPoolRef.current = [];
     setReviewProgress(null);
   };
 
@@ -634,6 +875,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
 
     const reqId = ++reviewReqIdRef.current;
     const total = Math.min(moves.length, Math.max(0, fens.length - 1));
+    const reviewDepth = Math.min(4, Math.max(2, engineDepth));
     setReviewProgress({ done: 0, total });
 
     const runSyncFallback = () => {
@@ -656,40 +898,82 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
 
     try {
       reviewWorkerRef.current?.terminate();
-      const worker = new Worker(
-        new URL('../engine/analysisWorker.ts', import.meta.url),
-        { type: 'module' }
+      reviewWorkerRef.current = null;
+      reviewPoolRef.current.forEach((w) => w.terminate());
+      reviewPoolRef.current = [];
+
+      const positionsCount = total + 1;
+      const workerCount = Math.max(1, Math.min(engineThreads, positionsCount));
+      const chunks: { index: number; fen: string }[][] = Array.from(
+        { length: workerCount },
+        () => []
       );
-      reviewWorkerRef.current = worker;
-      worker.onmessage = (ev: MessageEvent<AnalysisWorkerResponse>) => {
-        const msg = ev.data;
-        if (msg.id !== reviewReqIdRef.current) return;
-        if (msg.type === 'reviewProgress') {
-          setReviewProgress({ done: msg.done, total: msg.total });
-        } else if (msg.type === 'reviewResult') {
-          setReviewData({
-            analyzed: msg.analyzed,
-            accuracy: msg.accuracy,
-            acpl: msg.acpl,
-          });
-          setReviewProgress(null);
-          onAnalysisCompleted?.();
-          if (msg.extractedPuzzles.length > 0) {
-            onSaveExtractedPuzzles(msg.extractedPuzzles);
+      for (let idx = 0; idx < positionsCount; idx++) {
+        chunks[idx % workerCount].push({ index: idx, fen: fens[idx] });
+      }
+
+      const workerDoneCounts = new Array<number>(workerCount).fill(0);
+      const snapshotsMap = new Map<number, PositionEvalSnapshot>();
+      let completedWorkers = 0;
+      let failed = false;
+
+      const pool: Worker[] = [];
+      for (let wIdx = 0; wIdx < workerCount; wIdx++) {
+        const worker = new Worker(
+          new URL('../engine/analysisWorker.ts', import.meta.url),
+          { type: 'module' }
+        );
+        pool.push(worker);
+        worker.onmessage = (ev: MessageEvent<AnalysisWorkerResponse>) => {
+          const msg = ev.data;
+          if (msg.id !== reviewReqIdRef.current || failed) return;
+          if (msg.type === 'evalBatchProgress') {
+            workerDoneCounts[wIdx] = msg.done;
+            const sumDone = Math.min(
+              total,
+              workerDoneCounts.reduce((acc, n) => acc + n, 0)
+            );
+            setReviewProgress({ done: sumDone, total });
+          } else if (msg.type === 'evalBatchResult') {
+            for (const snap of msg.snapshots) {
+              snapshotsMap.set(snap.index, snap);
+            }
+            completedWorkers += 1;
+            if (completedWorkers === workerCount) {
+              reviewPoolRef.current.forEach((w) => w.terminate());
+              reviewPoolRef.current = [];
+              const res = finalizeGameAnalysis(fens, moves, variant, snapshotsMap);
+              setReviewData({
+                analyzed: res.analyzed,
+                accuracy: res.accuracy,
+                acpl: res.acpl,
+              });
+              setReviewProgress(null);
+              onAnalysisCompleted?.();
+              if (res.extractedPuzzles.length > 0) {
+                onSaveExtractedPuzzles(res.extractedPuzzles);
+              }
+            }
           }
-        }
-      };
-      worker.onerror = () => {
-        worker.terminate();
-        reviewWorkerRef.current = null;
-        runSyncFallback();
-      };
-      worker.postMessage({
-        id: reqId,
-        type: 'gameReview',
-        fens,
-        moves,
-        variant,
+        };
+        worker.onerror = () => {
+          if (failed || reviewReqIdRef.current !== reqId) return;
+          failed = true;
+          reviewPoolRef.current.forEach((w) => w.terminate());
+          reviewPoolRef.current = [];
+          runSyncFallback();
+        };
+      }
+
+      reviewPoolRef.current = pool;
+      pool.forEach((worker, wIdx) => {
+        worker.postMessage({
+          id: reqId,
+          type: 'evalBatch',
+          items: chunks[wIdx],
+          variant,
+          depth: reviewDepth,
+        });
       });
     } catch {
       runSyncFallback();
@@ -1641,28 +1925,24 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                         <Swords className="w-3.5 h-3.5" />
                         Play
                       </button>
-                      <select
-                        value={multiPvCount}
-                        onChange={(e) => setMultiPvCount(Number(e.target.value))}
-                        className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-800 text-xs font-mono"
-                        title="Multi-PV lines"
+                      <button
+                        type="button"
+                        onClick={() => setShowEngineSettings((v) => !v)}
+                        title="Configure Multi-PV lines, depth limit, and worker threads"
+                        className={`px-2 py-1 rounded border text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                          showEngineSettings
+                            ? 'border-emerald-600/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                            : 'border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-400 hover:bg-stone-50 dark:hover:bg-zinc-800'
+                        }`}
                       >
-                        {[1, 2, 3, 4, 5].map((n) => (
-                          <option key={n} value={n}>
-                            {n} {n === 1 ? 'Line' : 'Lines'}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={engineDepth}
-                        onChange={(e) => setEngineDepth(Number(e.target.value))}
-                        className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-800 text-xs font-mono"
-                      >
-                        <option value={2}>Depth 2</option>
-                        <option value={3}>Depth 3</option>
-                        <option value={4}>Depth 4</option>
-                        <option value={5}>Depth 5</option>
-                      </select>
+                        <Sliders className="w-3.5 h-3.5" />
+                        Engine Settings
+                        {showEngineSettings ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </button>
                       <button
                         type="button"
                         onClick={() => setEngineEnabled((v) => !v)}
@@ -1676,6 +1956,229 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {/* Engine Settings Panel */}
+                  {showEngineSettings && (
+                    <div
+                      aria-label="Engine Settings"
+                      className="rounded-lg border border-stone-200 dark:border-zinc-800 bg-stone-50/80 dark:bg-zinc-950/60 p-3 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <Sliders className="w-3.5 h-3.5 text-emerald-600" />
+                          <span className="text-xs font-semibold text-stone-800 dark:text-zinc-200">
+                            Engine Settings
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMultiPvCount(1);
+                              setEngineDepth(3);
+                              setEngineThreads(Math.min(2, MAX_ENGINE_THREADS));
+                              setProgressiveEval(true);
+                              setEngineElo(2600);
+                            }}
+                            className={`px-2 py-0.5 rounded border text-[11px] font-medium transition-colors ${
+                              multiPvCount === 1 && engineDepth === 3 && engineElo >= 2500
+                                ? 'border-emerald-600/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                : 'border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-400 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                            }`}
+                          >
+                            Fast
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const d = getDefaultEngineSettings();
+                              setMultiPvCount(d.multiPv);
+                              setEngineDepth(d.depth);
+                              setEngineThreads(d.threads);
+                              setProgressiveEval(d.progressive);
+                              setEngineElo(d.elo);
+                            }}
+                            className={`px-2 py-0.5 rounded border text-[11px] font-medium transition-colors ${
+                              multiPvCount === 3 && engineDepth === 4 && engineElo >= 2500
+                                ? 'border-emerald-600/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                : 'border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-400 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                            }`}
+                          >
+                            Balanced
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMultiPvCount(3);
+                              setEngineDepth(5);
+                              setEngineThreads(MAX_ENGINE_THREADS);
+                              setProgressiveEval(true);
+                              setEngineElo(2600);
+                            }}
+                            className={`px-2 py-0.5 rounded border text-[11px] font-medium transition-colors ${
+                              multiPvCount === 3 && engineDepth >= 5 && engineElo >= 2500
+                                ? 'border-emerald-600/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                : 'border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-400 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                            }`}
+                          >
+                            Deep
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const d = getDefaultEngineSettings();
+                              setMultiPvCount(d.multiPv);
+                              setEngineDepth(d.depth);
+                              setEngineThreads(d.threads);
+                              setProgressiveEval(d.progressive);
+                              setEngineElo(d.elo);
+                            }}
+                            title="Reset Engine Settings to defaults"
+                            className="p-1 rounded border border-stone-200 dark:border-zinc-700 text-stone-500 dark:text-zinc-400 hover:bg-stone-100 dark:hover:bg-zinc-800"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {/* Multi-PV Count */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <label
+                              htmlFor="engine-multipv-group"
+                              className="font-medium text-stone-700 dark:text-zinc-300"
+                            >
+                              Multi-PV Lines
+                            </label>
+                            <span className="font-mono text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                              {multiPvCount} {multiPvCount === 1 ? 'line' : 'lines'}
+                            </span>
+                          </div>
+                          <div id="engine-multipv-group" className="grid grid-cols-5 gap-1">
+                            {[1, 2, 3, 4, 5].map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() => setMultiPvCount(n)}
+                                className={`py-1 rounded border text-xs font-mono font-semibold transition-colors ${
+                                  multiPvCount === n
+                                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                                    : 'border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                                }`}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Depth Limit */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <label
+                              htmlFor="engine-depth-range"
+                              className="font-medium text-stone-700 dark:text-zinc-300"
+                            >
+                              Depth Limit
+                            </label>
+                            <span className="font-mono text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                              {engineDepth} {engineDepth === 1 ? 'ply' : 'plies'}
+                            </span>
+                          </div>
+                          <input
+                            id="engine-depth-range"
+                            type="range"
+                            min={1}
+                            max={6}
+                            step={1}
+                            value={engineDepth}
+                            onChange={(e) => setEngineDepth(Number(e.target.value))}
+                            className="w-full accent-emerald-600 cursor-pointer"
+                          />
+                          <div className="flex justify-between text-[10px] font-mono text-stone-400 dark:text-zinc-500">
+                            <span>1 (Instant)</span>
+                            <span>4</span>
+                            <span>6 (Deep)</span>
+                          </div>
+                        </div>
+
+                        {/* Simulated Elo Strength */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <label
+                              htmlFor="engine-elo-range"
+                              className="font-medium text-stone-700 dark:text-zinc-300"
+                            >
+                              Simulated Strength
+                            </label>
+                            <span className="font-mono text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                              {engineElo >= 2500 ? `Max (${engineElo})` : `${engineElo} Elo`} · {getEloTierLabel(engineElo)}
+                            </span>
+                          </div>
+                          <input
+                            id="engine-elo-range"
+                            type="range"
+                            min={600}
+                            max={2600}
+                            step={100}
+                            value={engineElo}
+                            onChange={(e) => setEngineElo(Number(e.target.value))}
+                            className="w-full accent-emerald-600 cursor-pointer"
+                          />
+                          <div className="flex justify-between text-[10px] font-mono text-stone-400 dark:text-zinc-500">
+                            <span>600 (Beginner)</span>
+                            <span>1600</span>
+                            <span>2600 (Max)</span>
+                          </div>
+                        </div>
+
+                        {/* Thread Usage */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <label
+                              htmlFor="engine-threads-range"
+                              className="font-medium text-stone-700 dark:text-zinc-300"
+                            >
+                              Threads
+                            </label>
+                            <span className="font-mono text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                              {engineThreads} / {MAX_ENGINE_THREADS}
+                            </span>
+                          </div>
+                          <input
+                            id="engine-threads-range"
+                            type="range"
+                            min={1}
+                            max={MAX_ENGINE_THREADS}
+                            step={1}
+                            value={engineThreads}
+                            onChange={(e) => setEngineThreads(Number(e.target.value))}
+                            disabled={MAX_ENGINE_THREADS <= 1}
+                            className="w-full accent-emerald-600 cursor-pointer disabled:opacity-50"
+                          />
+                          <div className="flex justify-between text-[10px] font-mono text-stone-400 dark:text-zinc-500">
+                            <span>1</span>
+                            <span>Parallel Workers</span>
+                            <span>{MAX_ENGINE_THREADS}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <label className="flex items-center justify-between gap-2 pt-1 border-t border-stone-200/80 dark:border-zinc-800/80 cursor-pointer">
+                        <span className="flex items-center gap-1.5 text-xs text-stone-600 dark:text-zinc-400">
+                          <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          Instant Depth-2 preview while deeper search refines
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={progressiveEval}
+                          onChange={(e) => setProgressiveEval(e.target.checked)}
+                          className="h-4 w-4 rounded accent-emerald-600 cursor-pointer"
+                        />
+                      </label>
+                    </div>
+                  )}
 
                   {engineEnabled ? (
                     <div className="space-y-1.5">

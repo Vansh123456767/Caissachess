@@ -78,6 +78,14 @@ interface LiveMultiplayerBoardProps {
   initialChallengeRoomId?: string | null;
   initialSpectateRoomId?: string | null;
   onClearExternalRoom?: () => void;
+  onActiveRoomChange?: (
+    info: {
+      roomId: string;
+      variant: ChessVariant;
+      timeControl: string;
+      status: 'waiting' | 'active' | 'finished';
+    } | null
+  ) => void;
   onGameCompleted: (rec: GameRecord) => void;
   onPredictionWin?: (coins: number, label: string) => void;
 }
@@ -98,6 +106,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
   initialChallengeRoomId = null,
   initialSpectateRoomId = null,
   onClearExternalRoom,
+  onActiveRoomChange,
   onGameCompleted,
   onPredictionWin,
 }) => {
@@ -186,8 +195,24 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
     return () => {
       wsRef.current?.close();
       wsRef.current = null;
+      onActiveRoomChange?.(null);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!onActiveRoomChange) return;
+    if (room) {
+      onActiveRoomChange({
+        roomId: room.id,
+        variant: room.variant,
+        timeControl: room.timeControl,
+        status: room.status,
+      });
+    } else {
+      onActiveRoomChange(null);
+    }
+  }, [room?.id, room?.variant, room?.timeControl, room?.status, onActiveRoomChange]);
 
   // Auto-join challenge link or spectate room from props
   useEffect(() => {

@@ -4,7 +4,9 @@ import {
   analyzeGameMoves,
   analyzePositionMultiPv,
   EngineLine,
+  evaluatePositionBatch,
   findThreatLine,
+  type PositionEvalSnapshot,
 } from './aiSearch';
 
 export type AnalysisWorkerRequest =
@@ -16,6 +18,9 @@ export type AnalysisWorkerRequest =
       depth: number;
       numLines: number;
       includeThreat: boolean;
+      progressive?: boolean;
+      rootMoveUcis?: string[];
+      elo?: number;
     }
   | {
       id: number;
@@ -23,9 +28,23 @@ export type AnalysisWorkerRequest =
       fens: string[];
       moves: Move[];
       variant: ChessVariant;
+    }
+  | {
+      id: number;
+      type: 'evalBatch';
+      items: { index: number; fen: string }[];
+      variant: ChessVariant;
+      depth: number;
     };
 
 export type AnalysisWorkerResponse =
+  | {
+      id: number;
+      type: 'multiPvProgress';
+      lines: EngineLine[];
+      threat: EngineLine | null;
+      depthReached: number;
+    }
   | {
       id: number;
       type: 'multiPvResult';
@@ -45,6 +64,17 @@ export type AnalysisWorkerResponse =
       accuracy: ReturnType<typeof analyzeGameMoves>['accuracy'];
       acpl: ReturnType<typeof analyzeGameMoves>['acpl'];
       extractedPuzzles: ReturnType<typeof analyzeGameMoves>['extractedPuzzles'];
+    }
+  | {
+      id: number;
+      type: 'evalBatchProgress';
+      done: number;
+      total: number;
+    }
+  | {
+      id: number;
+      type: 'evalBatchResult';
+      snapshots: PositionEvalSnapshot[];
     };
 
 const MAX_CACHE_ENTRIES = 400;
@@ -64,23 +94,56 @@ self.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
   const msg = event.data;
 
   if (msg.type === 'multiPv') {
-    const cacheKey = `${msg.fen}|${msg.variant}|${msg.depth}|${msg.numLines}|${msg.includeThreat ? 1 : 0}`;
-    const cached = positionCache.get(cacheKey);
-    if (cached) {
-      const response: AnalysisWorkerResponse = {
-        id: msg.id,
-        type: 'multiPvResult',
-        lines: cached.lines,
-        threat: cached.threat,
-      };
-      self.postMessage(response);
-      return;
+    const targetElo = typeof msg.elo === 'number' ? msg.elo : 2600;
+    const isSubset = Array.isArray(msg.rootMoveUcis) && msg.rootMoveUcis.length > 0;
+    const cacheKey = `${msg.fen}|${msg.variant}|${msg.depth}|${msg.numLines}|${msg.includeThreat ? 1 : 0}|${targetElo}`;
+
+    if (!isSubset) {
+      const cached = positionCache.get(cacheKey);
+      if (cached) {
+        const response: AnalysisWorkerResponse = {
+          id: msg.id,
+          type: 'multiPvResult',
+          lines: cached.lines,
+          threat: cached.threat,
+        };
+        self.postMessage(response);
+        return;
+      }
     }
 
     const state = parseFen(msg.fen, msg.variant);
-    const lines = analyzePositionMultiPv(state, msg.numLines, msg.depth);
-    const threat = msg.includeThreat ? findThreatLine(state, msg.depth) : null;
-    setCache(cacheKey, { lines, threat });
+
+    // Emit an instant depth-2 preview before deeper search for crisp perceived responsiveness
+    let previewThreat: EngineLine | null = null;
+    if (!isSubset && msg.progressive !== false && msg.depth >= 3 && targetElo >= 1000) {
+      const fastLines = analyzePositionMultiPv(state, msg.numLines, 2, undefined, undefined, targetElo);
+      previewThreat = msg.includeThreat ? findThreatLine(state, 2) : null;
+      const progressMsg: AnalysisWorkerResponse = {
+        id: msg.id,
+        type: 'multiPvProgress',
+        lines: fastLines,
+        threat: previewThreat,
+        depthReached: 2,
+      };
+      self.postMessage(progressMsg);
+    }
+
+    const lines = analyzePositionMultiPv(
+      state,
+      msg.numLines,
+      msg.depth,
+      undefined,
+      msg.rootMoveUcis,
+      targetElo
+    );
+    const threat = msg.includeThreat
+      ? previewThreat ?? findThreatLine(state, msg.depth)
+      : null;
+
+    if (!isSubset) {
+      setCache(cacheKey, { lines, threat });
+    }
 
     const response: AnalysisWorkerResponse = {
       id: msg.id,
@@ -89,6 +152,30 @@ self.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
       threat,
     };
     self.postMessage(response);
+    return;
+  }
+
+  if (msg.type === 'evalBatch') {
+    const snapshots = evaluatePositionBatch(
+      msg.items,
+      msg.variant,
+      msg.depth,
+      (done, total) => {
+        const progressMsg: AnalysisWorkerResponse = {
+          id: msg.id,
+          type: 'evalBatchProgress',
+          done,
+          total,
+        };
+        self.postMessage(progressMsg);
+      }
+    );
+    const resultMsg: AnalysisWorkerResponse = {
+      id: msg.id,
+      type: 'evalBatchResult',
+      snapshots,
+    };
+    self.postMessage(resultMsg);
     return;
   }
 

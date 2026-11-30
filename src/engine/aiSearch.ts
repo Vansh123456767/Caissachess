@@ -8,18 +8,19 @@ import {
 } from '../types/chess';
 import {
   applyMoveRaw,
+  checkInstantVariantTerminal,
   coordToSq,
   evaluateGameResult,
   findKing,
+  getLegalCapturesAndPromotions,
   getLegalMoves,
+  hashBoardState,
   isInCheck,
   isSquareAttacked,
   makeMove,
   moveToSan,
   moveToUci,
   parseFen,
-  positionKey,
-  toFen,
 } from './chessEngine';
 
 const PIECE_VALUES: Record<PieceType, number> = {
@@ -29,6 +30,15 @@ const PIECE_VALUES: Record<PieceType, number> = {
   r: 500,
   q: 900,
   k: 0,
+};
+
+const PIECE_IDX: Record<PieceType, number> = {
+  p: 1,
+  n: 2,
+  b: 3,
+  r: 4,
+  q: 5,
+  k: 6,
 };
 
 // Piece-square tables from White's perspective (row 0 = rank 8, row 7 = rank 1)
@@ -98,7 +108,20 @@ const KING_MG_PST = [
   [20, 30, 10, 0, 0, 10, 30, 20],
 ];
 
-function getPst(type: PieceType, r: number, c: number, color: PieceColor): number {
+const KING_EG_PST = [
+  [-50, -30, -20, -10, -10, -20, -30, -50],
+  [-30, -10, 0, 10, 10, 0, -10, -30],
+  [-20, 0, 18, 25, 25, 18, 0, -20],
+  [-10, 10, 25, 35, 35, 25, 10, -10],
+  [-10, 10, 25, 35, 35, 25, 10, -10],
+  [-20, 0, 18, 25, 25, 18, 0, -20],
+  [-30, -10, 0, 10, 10, 0, -10, -30],
+  [-50, -30, -20, -10, -10, -20, -30, -50],
+];
+
+const POCKET_TYPES: readonly Exclude<PieceType, 'k'>[] = ['p', 'n', 'b', 'r', 'q'];
+
+function getPst(type: PieceType, r: number, c: number, color: PieceColor, isEndgame: boolean): number {
   const rr = color === 'w' ? r : 7 - r;
   switch (type) {
     case 'p': return PAWN_PST[rr][c];
@@ -106,41 +129,54 @@ function getPst(type: PieceType, r: number, c: number, color: PieceColor): numbe
     case 'b': return BISHOP_PST[rr][c];
     case 'r': return ROOK_PST[rr][c];
     case 'q': return QUEEN_PST[rr][c];
-    case 'k': return KING_MG_PST[rr][c];
+    case 'k': return isEndgame ? KING_EG_PST[rr][c] : KING_MG_PST[rr][c];
   }
 }
 
-// Returns static eval from White's perspective in centipawns
-export function evaluatePosition(state: BoardState): number {
-  const terminal = evaluateGameResult(state);
-  if (terminal) {
-    if (terminal.winner === 'w') return 90000;
-    if (terminal.winner === 'b') return -90000;
-    return 0;
-  }
-
+// Fast static evaluation (NO getLegalMoves / evaluateGameResult calls!)
+function evaluateStaticWhite(state: BoardState): number {
   const { board, variant, checksGiven, pockets } = state;
   let score = 0;
+  let nonPawnMaterial = 0;
+  let wKingR = -1;
+  let wKingC = -1;
+  let bKingR = -1;
+  let bKingC = -1;
 
   for (let r = 0; r < 8; r++) {
+    const row = board[r];
     for (let c = 0; c < 8; c++) {
-      const p = board[r][c];
+      const p = row[c];
+      if (!p) continue;
+      if (p.type !== 'p' && p.type !== 'k') {
+        nonPawnMaterial += PIECE_VALUES[p.type];
+      } else if (p.type === 'k') {
+        if (p.color === 'w') { wKingR = r; wKingC = c; }
+        else { bKingR = r; bKingC = c; }
+      }
+    }
+  }
+
+  const isEndgame = nonPawnMaterial <= 1400;
+
+  for (let r = 0; r < 8; r++) {
+    const row = board[r];
+    for (let c = 0; c < 8; c++) {
+      const p = row[c];
       if (!p) continue;
       const sign = p.color === 'w' ? 1 : -1;
 
       if (variant === 'antichess') {
-        // Having fewer pieces is generally good in antichess
         score -= sign * (PIECE_VALUES[p.type] + 60);
         continue;
       }
 
       if (variant === 'racingKings' && p.type === 'k') {
-        // Advancing toward row 0 is paramount
         score += sign * ((7 - r) * 180);
         continue;
       }
 
-      let val = PIECE_VALUES[p.type] + getPst(p.type, r, c, p.color);
+      let val = PIECE_VALUES[p.type] + getPst(p.type, r, c, p.color, isEndgame);
       if (variant === 'horde' && p.color === 'w' && p.type === 'p') {
         val += (7 - r) * 14;
       }
@@ -149,15 +185,24 @@ export function evaluatePosition(state: BoardState): number {
   }
 
   if (variant === 'kingOfTheHill') {
-    const wk = findKing(board, 'w');
-    const bk = findKing(board, 'b');
-    if (wk) {
-      const dist = Math.abs(wk[0] - 3.5) + Math.abs(wk[1] - 3.5);
+    if (wKingR !== -1) {
+      const dist = Math.abs(wKingR - 3.5) + Math.abs(wKingC - 3.5);
       score += Math.round((7 - dist) * 45);
     }
-    if (bk) {
-      const dist = Math.abs(bk[0] - 3.5) + Math.abs(bk[1] - 3.5);
+    if (bKingR !== -1) {
+      const dist = Math.abs(bKingR - 3.5) + Math.abs(bKingC - 3.5);
       score -= Math.round((7 - dist) * 45);
+    }
+  } else if (isEndgame && variant !== 'antichess' && variant !== 'racingKings' && wKingR !== -1 && bKingR !== -1) {
+    // Mop-up bonus: encourage pushing lone/losing king toward edge and bringing own king closer
+    if (score > 250) {
+      const bkDistEdge = Math.abs(bKingR - 3.5) + Math.abs(bKingC - 3.5);
+      const kingDist = Math.abs(wKingR - bKingR) + Math.abs(wKingC - bKingC);
+      score += Math.round(bkDistEdge * 12 + (14 - kingDist) * 5);
+    } else if (score < -250) {
+      const wkDistEdge = Math.abs(wKingR - 3.5) + Math.abs(wKingC - 3.5);
+      const kingDist = Math.abs(wKingR - bKingR) + Math.abs(wKingC - bKingC);
+      score -= Math.round(wkDistEdge * 12 + (14 - kingDist) * 5);
     }
   }
 
@@ -166,10 +211,9 @@ export function evaluatePosition(state: BoardState): number {
   }
 
   if (variant === 'crazyhouse') {
-    const types: Exclude<PieceType, 'k'>[] = ['p', 'n', 'b', 'r', 'q'];
-    for (const t of types) {
-      score += pockets.w[t] * PIECE_VALUES[t] * 0.85;
-      score -= pockets.b[t] * PIECE_VALUES[t] * 0.85;
+    for (let i = 0; i < POCKET_TYPES.length; i++) {
+      const t = POCKET_TYPES[i];
+      score += (pockets.w[t] - pockets.b[t]) * PIECE_VALUES[t] * 0.85;
     }
   }
 
@@ -178,197 +222,289 @@ export function evaluatePosition(state: BoardState): number {
   return Math.round(score);
 }
 
+// Public evaluation helper (White's perspective in centipawns)
+export function evaluatePosition(state: BoardState): number {
+  const instant = checkInstantVariantTerminal(state);
+  if (instant) {
+    if (instant.winner === 'w') return 90000;
+    if (instant.winner === 'b') return -90000;
+    return 0;
+  }
+  const legal = getLegalMoves(state);
+  if (legal.length === 0) {
+    if (state.variant === 'antichess') {
+      return state.turn === 'w' ? 90000 : -90000;
+    }
+    if (isInCheck(state.board, state.turn, state.variant)) {
+      return state.turn === 'w' ? -90000 : 90000;
+    }
+    return 0;
+  }
+  return evaluateStaticWhite(state);
+}
+
+const MATE_SCORE = 90000;
+const MATE_THRESHOLD = 85000;
+const MAX_PLY = 64;
+const MAX_TT_ENTRIES = 65536;
+
+type TTFlag = 0 | 1 | 2; // 0 = exact, 1 = lower, 2 = upper
+
 interface TTEntry {
+  hi: number;
   depth: number;
   score: number;
-  flag: 'exact' | 'lower' | 'upper';
-  bestUci?: string;
+  flag: TTFlag;
+  bestId: number;
 }
 
 interface SearchContext {
-  tt: Map<string, TTEntry>;
+  tt: Map<number, TTEntry>;
+  killers1: Int32Array;
+  killers2: Int32Array;
+  history: Int32Array; // 2 * 4096
   nodes: number;
   deadlineMs: number;
   aborted: boolean;
 }
 
-const MAX_TT_ENTRIES = 45000;
-
-function createSearchContext(budgetMs = 2400): SearchContext {
+function createSearchContext(budgetMs = 600): SearchContext {
   return {
-    tt: new Map<string, TTEntry>(),
+    tt: new Map<number, TTEntry>(),
+    killers1: new Int32Array(MAX_PLY),
+    killers2: new Int32Array(MAX_PLY),
+    history: new Int32Array(2 * 4096),
     nodes: 0,
     deadlineMs: Date.now() + budgetMs,
     aborted: false,
   };
 }
 
+function resetContextBudget(ctx: SearchContext, budgetMs: number): void {
+  ctx.nodes = 0;
+  ctx.deadlineMs = Date.now() + budgetMs;
+  ctx.aborted = false;
+  ctx.killers1.fill(0);
+  ctx.killers2.fill(0);
+  // Keep TT and aged history across plies for maximum speed!
+  for (let i = 0; i < ctx.history.length; i++) {
+    ctx.history[i] >>= 2;
+  }
+}
+
+function packMove(m: Move): number {
+  const toSq = (m.to[0] << 3) | m.to[1];
+  const promo = m.promotion ? PIECE_IDX[m.promotion] : 0;
+  if (m.isDrop) {
+    return (1 << 20) | (PIECE_IDX[m.piece] << 16) | (toSq << 4) | promo;
+  }
+  const fromSq = (m.from![0] << 3) | m.from![1];
+  return (fromSq << 10) | (toSq << 4) | promo | (m.isCastle ? 1 << 19 : 0);
+}
+
 function toTtScore(score: number, ply: number): number {
-  if (score > 85000) return score + ply;
-  if (score < -85000) return score - ply;
+  if (score > MATE_THRESHOLD) return score + ply;
+  if (score < -MATE_THRESHOLD) return score - ply;
   return score;
 }
 
 function fromTtScore(score: number, ply: number): number {
-  if (score > 85000) return score - ply;
-  if (score < -85000) return score + ply;
+  if (score > MATE_THRESHOLD) return score - ply;
+  if (score < -MATE_THRESHOLD) return score + ply;
   return score;
 }
 
-function setTt(ctx: SearchContext, key: string, entry: TTEntry): void {
+function setTt(ctx: SearchContext, key: number, entry: TTEntry): void {
   if (ctx.tt.size >= MAX_TT_ENTRIES) {
-    const first = ctx.tt.keys().next().value;
-    if (first !== undefined) ctx.tt.delete(first);
+    // Evict oldest ~10% batch to keep amortized cost O(1)
+    let count = 0;
+    for (const k of ctx.tt.keys()) {
+      ctx.tt.delete(k);
+      if (++count >= 4096) break;
+    }
   }
   ctx.tt.set(key, entry);
 }
 
-function scoreMoveOrder(
-  move: Move,
-  state?: BoardState,
-  detectChecks = false,
-  ttBestUci?: string
-): number {
-  const uci = moveToUci(move);
-  if (ttBestUci && uci === ttBestUci) return 100000;
+function scoreMovesInPlace(
+  moves: Move[],
+  scores: Int32Array,
+  ttBestId: number,
+  ply: number,
+  ctx?: SearchContext
+): void {
+  const p = Math.min(ply, MAX_PLY - 1);
+  const k1 = ctx ? ctx.killers1[p] : 0;
+  const k2 = ctx ? ctx.killers2[p] : 0;
 
-  let s = 0;
-  if (move.captured) {
-    s += 10 * PIECE_VALUES[move.captured] - PIECE_VALUES[move.piece] + 10000;
-  }
-  if (move.promotion) {
-    s += PIECE_VALUES[move.promotion] + 9000;
-  }
-  if (detectChecks && state && !move.captured && !move.promotion) {
-    const next = applyMoveRaw(state, move);
-    if (isInCheck(next.board, next.turn, next.variant)) {
-      s += 4500;
+  for (let i = 0; i < moves.length; i++) {
+    const m = moves[i];
+    const id = packMove(m);
+    if (ttBestId !== 0 && id === ttBestId) {
+      scores[i] = 10_000_000;
+      continue;
     }
+    let s = 0;
+    if (m.captured) {
+      s = 2_000_000 + PIECE_VALUES[m.captured] * 16 - PIECE_VALUES[m.piece];
+    } else if (m.promotion) {
+      s = 1_500_000 + PIECE_VALUES[m.promotion];
+    } else if (k1 !== 0 && id === k1) {
+      s = 900_000;
+    } else if (k2 !== 0 && id === k2) {
+      s = 800_000;
+    } else {
+      if (ctx && m.from) {
+        const cIdx = m.color === 'w' ? 0 : 4096;
+        const fromSq = (m.from[0] << 3) | m.from[1];
+        const toSq = (m.to[0] << 3) | m.to[1];
+        s += ctx.history[cIdx + (fromSq << 6) + toSq];
+      }
+      if (m.isCastle) s += 1200;
+      if (m.isDrop) s += 800;
+      const centerBonus = 14 - (Math.abs(m.to[0] * 2 - 7) + Math.abs(m.to[1] * 2 - 7));
+      s += centerBonus * 4;
+    }
+    scores[i] = s;
   }
-  if (move.isCastle) s += 300;
-  if (move.isDrop) s += 250;
-  const centerDist = Math.abs(move.to[0] - 3.5) + Math.abs(move.to[1] - 3.5);
-  s += Math.round((7 - centerDist) * 4);
-  return s;
 }
 
-function orderMoves(
-  moves: Move[],
-  state?: BoardState,
-  detectChecks = false,
-  ttBestUci?: string
-): Move[] {
-  const scored = moves.map((m) => ({
-    m,
-    s: scoreMoveOrder(m, state, detectChecks, ttBestUci),
-  }));
-  scored.sort((a, b) => b.s - a.s);
-  return scored.map((x) => x.m);
+function pickBestMoveIndex(moves: Move[], scores: Int32Array, start: number): void {
+  let bestIdx = start;
+  let bestScore = scores[start];
+  for (let j = start + 1; j < moves.length; j++) {
+    if (scores[j] > bestScore) {
+      bestScore = scores[j];
+      bestIdx = j;
+    }
+  }
+  if (bestIdx !== start) {
+    const tmpM = moves[start];
+    moves[start] = moves[bestIdx];
+    moves[bestIdx] = tmpM;
+    const tmpS = scores[start];
+    scores[start] = scores[bestIdx];
+    scores[bestIdx] = tmpS;
+  }
+}
+
+function orderMoves(moves: Move[], ttBestId = 0, ply = 0, ctx?: SearchContext): Move[] {
+  if (moves.length <= 1) return moves;
+  const scores = new Int32Array(moves.length);
+  scoreMovesInPlace(moves, scores, ttBestId, ply, ctx);
+  const out = moves.slice();
+  // Partial/insertion-style selection sort is super fast for ~35 moves
+  for (let i = 0; i < out.length - 1; i++) {
+    pickBestMoveIndex(out, scores, i);
+  }
+  return out;
+}
+
+function hasNonPawnMaterial(state: BoardState): boolean {
+  const { board, turn } = state;
+  for (let r = 0; r < 8; r++) {
+    const row = board[r];
+    for (let c = 0; c < 8; c++) {
+      const p = row[c];
+      if (p && p.color === turn && p.type !== 'p' && p.type !== 'k') {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function quiescence(
   state: BoardState,
   alpha: number,
   beta: number,
-  maximizing: boolean,
   qDepth: number,
   ply: number,
   ctx: SearchContext
 ): number {
   ctx.nodes++;
-  if ((ctx.nodes & 511) === 0 && Date.now() > ctx.deadlineMs) {
+  if ((ctx.nodes & 1023) === 0 && Date.now() > ctx.deadlineMs) {
     ctx.aborted = true;
-    return evaluatePosition(state);
+    const wStatic = evaluateStaticWhite(state);
+    return state.turn === 'w' ? wStatic : -wStatic;
   }
 
-  const terminal = evaluateGameResult(state);
-  if (terminal) {
-    if (terminal.winner === 'w') return 90000 - ply;
-    if (terminal.winner === 'b') return -90000 + ply;
-    return 0;
+  const instant = checkInstantVariantTerminal(state);
+  if (instant) {
+    if (instant.winner === 'draw') return 0;
+    return instant.winner === state.turn ? MATE_SCORE - ply : -(MATE_SCORE - ply);
   }
 
   const inCheck = isInCheck(state.board, state.turn, state.variant);
-  if (qDepth <= 0 && !inCheck) {
-    return evaluatePosition(state);
-  }
-  if (qDepth <= -2) {
-    return evaluatePosition(state);
-  }
+  const standPatRaw = evaluateStaticWhite(state);
+  const standPat = state.turn === 'w' ? standPatRaw : -standPatRaw;
 
-  const standPat = evaluatePosition(state);
+  if (qDepth <= 0 && !inCheck) return standPat;
+  if (qDepth <= -3) return standPat;
+
   if (!inCheck) {
-    if (maximizing) {
-      if (standPat >= beta) return beta;
-      if (alpha < standPat) alpha = standPat;
-    } else {
-      if (standPat <= alpha) return alpha;
-      if (beta > standPat) beta = standPat;
-    }
+    if (standPat >= beta) return beta;
+    if (standPat > alpha) alpha = standPat;
   }
 
-  const legal = getLegalMoves(state);
-  if (legal.length === 0) return standPat;
-
-  const candidates = inCheck
-    ? orderMoves(legal, state, false)
-    : orderMoves(
-        legal.filter((m) => {
-          if (m.captured || m.promotion) return true;
-          if (qDepth >= 3) {
-            const nxt = applyMoveRaw(state, m);
-            return isInCheck(nxt.board, nxt.turn, nxt.variant);
-          }
-          return false;
-        })
-      ).slice(0, 10);
-
-  if (maximizing) {
-    let best = inCheck ? -Infinity : alpha;
-    for (const m of candidates) {
-      const next = applyMoveRaw(state, m);
-      const score = quiescence(next, alpha, beta, false, qDepth - 1, ply + 1, ctx);
-      if (ctx.aborted) break;
-      if (score > best) best = score;
-      if (score >= beta) return beta;
-      if (score > alpha) alpha = score;
-    }
-    return best === -Infinity ? standPat : alpha;
-  } else {
-    let best = inCheck ? Infinity : beta;
-    for (const m of candidates) {
-      const next = applyMoveRaw(state, m);
-      const score = quiescence(next, alpha, beta, true, qDepth - 1, ply + 1, ctx);
-      if (ctx.aborted) break;
-      if (score < best) best = score;
-      if (score <= alpha) return alpha;
-      if (score < beta) beta = score;
-    }
-    return best === Infinity ? standPat : beta;
+  const moves = inCheck ? getLegalMoves(state) : getLegalCapturesAndPromotions(state);
+  if (moves.length === 0) {
+    if (inCheck) return -(MATE_SCORE - ply);
+    return standPat;
   }
+
+  const scores = new Int32Array(moves.length);
+  scoreMovesInPlace(moves, scores, 0, ply, ctx);
+
+  const canDeltaPrune =
+    !inCheck &&
+    state.variant !== 'antichess' &&
+    state.variant !== 'atomic' &&
+    state.variant !== 'crazyhouse';
+
+  const limit = inCheck ? moves.length : Math.min(moves.length, 8);
+  for (let i = 0; i < limit; i++) {
+    pickBestMoveIndex(moves, scores, i);
+    const m = moves[i];
+
+    // Delta & bad-trade pruning in quiescence
+    if (canDeltaPrune && !m.promotion && m.captured) {
+      if (standPat + PIECE_VALUES[m.captured] + 200 <= alpha) {
+        continue;
+      }
+    }
+
+    const next = applyMoveRaw(state, m);
+    const score = -quiescence(next, -beta, -alpha, qDepth - 1, ply + 1, ctx);
+    if (ctx.aborted) return alpha;
+    if (score >= beta) return beta;
+    if (score > alpha) alpha = score;
+  }
+
+  return alpha;
 }
 
-function alphaBeta(
+function negamax(
   state: BoardState,
   depth: number,
   alpha: number,
   beta: number,
-  maximizing: boolean,
   ply: number,
   extLeft: number,
+  allowNull: boolean,
   ctx: SearchContext
 ): number {
   ctx.nodes++;
-  if ((ctx.nodes & 511) === 0 && Date.now() > ctx.deadlineMs) {
+  if ((ctx.nodes & 1023) === 0 && Date.now() > ctx.deadlineMs) {
     ctx.aborted = true;
-    return evaluatePosition(state);
+    const wStatic = evaluateStaticWhite(state);
+    return state.turn === 'w' ? wStatic : -wStatic;
   }
 
-  const terminal = evaluateGameResult(state);
-  if (terminal) {
-    if (terminal.winner === 'w') return 90000 - ply;
-    if (terminal.winner === 'b') return -90000 + ply;
-    return 0;
+  const instant = checkInstantVariantTerminal(state);
+  if (instant) {
+    if (instant.winner === 'draw') return 0;
+    return instant.winner === state.turn ? MATE_SCORE - ply : -(MATE_SCORE - ply);
   }
 
   const inCheck = isInCheck(state.board, state.turn, state.variant);
@@ -380,117 +516,215 @@ function alphaBeta(
   }
 
   if (effectiveDepth <= 0) {
-    return quiescence(state, alpha, beta, maximizing, 3, ply, ctx);
+    return quiescence(state, alpha, beta, 2, ply, ctx);
   }
 
   const origAlpha = alpha;
-  const origBeta = beta;
-  const key = `${positionKey(state)}|${maximizing ? 'w' : 'b'}`;
-  const ttEntry = ctx.tt.get(key);
-  if (ttEntry && ttEntry.depth >= effectiveDepth) {
-    const ttScore = fromTtScore(ttEntry.score, ply);
-    if (ttEntry.flag === 'exact') return ttScore;
-    if (ttEntry.flag === 'lower') alpha = Math.max(alpha, ttScore);
-    else if (ttEntry.flag === 'upper') beta = Math.min(beta, ttScore);
-    if (alpha >= beta) return ttScore;
+  const hash = hashBoardState(state);
+  const ttEntry = ctx.tt.get(hash.key);
+  let ttBestId = 0;
+
+  if (ttEntry && ttEntry.hi === hash.hi) {
+    ttBestId = ttEntry.bestId;
+    if (ttEntry.depth >= effectiveDepth) {
+      const ttScore = fromTtScore(ttEntry.score, ply);
+      if (ttEntry.flag === 0) return ttScore;
+      if (ttEntry.flag === 1 && ttScore > alpha) alpha = ttScore;
+      else if (ttEntry.flag === 2 && ttScore < beta) beta = ttScore;
+      if (alpha >= beta) return ttScore;
+    }
   }
 
-  const moves = orderMoves(
-    getLegalMoves(state),
-    state,
-    effectiveDepth >= 2,
-    ttEntry?.bestUci
-  );
-  if (moves.length === 0) return evaluatePosition(state);
-
-  let bestMoveUci: string | undefined = moves[0] ? moveToUci(moves[0]) : undefined;
-
-  if (maximizing) {
-    let best = -Infinity;
-    for (const m of moves) {
-      const next = applyMoveRaw(state, m);
-      const val = alphaBeta(next, effectiveDepth - 1, alpha, beta, false, ply + 1, nextExt, ctx);
-      if (ctx.aborted) {
-        if (best === -Infinity) best = val;
-        break;
-      }
-      if (val > best) {
-        best = val;
-        bestMoveUci = moveToUci(m);
-      }
-      if (val > alpha) alpha = val;
-      if (alpha >= beta) break;
-    }
-    if (!ctx.aborted) {
-      const flag: TTEntry['flag'] =
-        best <= origAlpha ? 'upper' : best >= origBeta ? 'lower' : 'exact';
-      setTt(ctx, key, {
-        depth: effectiveDepth,
-        score: toTtScore(best, ply),
-        flag,
-        bestUci: bestMoveUci,
-      });
-    }
-    return best;
-  } else {
-    let best = Infinity;
-    for (const m of moves) {
-      const next = applyMoveRaw(state, m);
-      const val = alphaBeta(next, effectiveDepth - 1, alpha, beta, true, ply + 1, nextExt, ctx);
-      if (ctx.aborted) {
-        if (best === Infinity) best = val;
-        break;
-      }
-      if (val < best) {
-        best = val;
-        bestMoveUci = moveToUci(m);
-      }
-      if (val < beta) beta = val;
-      if (alpha >= beta) break;
-    }
-    if (!ctx.aborted) {
-      const flag: TTEntry['flag'] =
-        best <= origAlpha ? 'upper' : best >= origBeta ? 'lower' : 'exact';
-      setTt(ctx, key, {
-        depth: effectiveDepth,
-        score: toTtScore(best, ply),
-        flag,
-        bestUci: bestMoveUci,
-      });
-    }
-    return best;
+  // Null-Move Pruning
+  if (
+    allowNull &&
+    !inCheck &&
+    effectiveDepth >= 3 &&
+    ply > 0 &&
+    beta < MATE_THRESHOLD &&
+    state.variant !== 'antichess' &&
+    state.variant !== 'racingKings' &&
+    state.variant !== 'atomic' &&
+    hasNonPawnMaterial(state)
+  ) {
+    const nullState: BoardState = {
+      ...state,
+      turn: state.turn === 'w' ? 'b' : 'w',
+      enPassant: null,
+    };
+    const nullScore = -negamax(
+      nullState,
+      effectiveDepth - 3,
+      -beta,
+      -beta + 1,
+      ply + 1,
+      nextExt,
+      false,
+      ctx
+    );
+    if (ctx.aborted) return alpha;
+    if (nullScore >= beta) return beta;
   }
+
+  const moves = getLegalMoves(state);
+  if (moves.length === 0) {
+    if (state.variant === 'antichess') return MATE_SCORE - ply;
+    return inCheck ? -(MATE_SCORE - ply) : 0;
+  }
+
+  const scores = new Int32Array(moves.length);
+  scoreMovesInPlace(moves, scores, ttBestId, ply, ctx);
+
+  let bestScore = -Infinity;
+  let bestMoveId = packMove(moves[0]);
+
+  for (let i = 0; i < moves.length; i++) {
+    pickBestMoveIndex(moves, scores, i);
+    const m = moves[i];
+    const next = applyMoveRaw(state, m);
+    const isQuiet = !m.captured && !m.promotion;
+
+    let val: number;
+    if (i === 0) {
+      val = -negamax(next, effectiveDepth - 1, -beta, -alpha, ply + 1, nextExt, true, ctx);
+    } else {
+      // Late Move Reductions (LMR) for late quiet moves
+      let reduction = 0;
+      if (
+        i >= 3 &&
+        effectiveDepth >= 3 &&
+        isQuiet &&
+        !inCheck &&
+        !isInCheck(next.board, next.turn, next.variant)
+      ) {
+        reduction = i >= 8 && effectiveDepth >= 4 ? 2 : 1;
+      }
+
+      val = -negamax(
+        next,
+        effectiveDepth - 1 - reduction,
+        -alpha - 1,
+        -alpha,
+        ply + 1,
+        nextExt,
+        true,
+        ctx
+      );
+
+      if (!ctx.aborted && reduction > 0 && val > alpha) {
+        val = -negamax(next, effectiveDepth - 1, -alpha - 1, -alpha, ply + 1, nextExt, true, ctx);
+      }
+      if (!ctx.aborted && val > alpha && val < beta) {
+        val = -negamax(next, effectiveDepth - 1, -beta, -alpha, ply + 1, nextExt, true, ctx);
+      }
+    }
+
+    if (ctx.aborted) {
+      if (bestScore === -Infinity) bestScore = val;
+      break;
+    }
+
+    if (val > bestScore) {
+      bestScore = val;
+      bestMoveId = packMove(m);
+    }
+    if (val > alpha) {
+      alpha = val;
+    }
+    if (alpha >= beta) {
+      if (isQuiet) {
+        const p = Math.min(ply, MAX_PLY - 1);
+        const mid = packMove(m);
+        if (ctx.killers1[p] !== mid) {
+          ctx.killers2[p] = ctx.killers1[p];
+          ctx.killers1[p] = mid;
+        }
+        if (m.from) {
+          const cIdx = m.color === 'w' ? 0 : 4096;
+          const fromSq = (m.from[0] << 3) | m.from[1];
+          const toSq = (m.to[0] << 3) | m.to[1];
+          const hIdx = cIdx + (fromSq << 6) + toSq;
+          ctx.history[hIdx] = Math.min(500_000, ctx.history[hIdx] + effectiveDepth * effectiveDepth * 16);
+        }
+      }
+      break;
+    }
+  }
+
+  if (!ctx.aborted) {
+    const flag: TTFlag = bestScore <= origAlpha ? 2 : bestScore >= beta ? 1 : 0;
+    setTt(ctx, hash.key, {
+      hi: hash.hi,
+      depth: effectiveDepth,
+      score: toTtScore(bestScore, ply),
+      flag,
+      bestId: bestMoveId,
+    });
+  }
+
+  return bestScore;
 }
 
 export function findBestMove(state: BoardState, skillLevel = 6): { move: Move | null; evalCp: number } {
-  const legal = orderMoves(getLegalMoves(state), state, true);
+  const legal = orderMoves(getLegalMoves(state));
   if (legal.length === 0) return { move: null, evalCp: evaluatePosition(state) };
 
   const isComplexVariant = state.variant === 'crazyhouse' || state.variant === 'horde';
-  const depth = skillLevel <= 2 ? 1 : skillLevel <= 5 ? 2 : isComplexVariant ? 2 : 3;
-  const maximizing = state.turn === 'w';
-  const ctx = createSearchContext(skillLevel >= 6 ? 1200 : 500);
+  const targetDepth =
+    skillLevel <= 2 ? 1 : skillLevel <= 4 ? 2 : skillLevel <= 6 ? (isComplexVariant ? 2 : 3) : isComplexVariant ? 3 : 4;
+  const budgetMs = skillLevel >= 7 ? 550 : skillLevel >= 5 ? 320 : 120;
+  const ctx = createSearchContext(budgetMs);
+  const turnSign = state.turn === 'w' ? 1 : -1;
 
-  const scored: { move: Move; score: number }[] = [];
-  for (const m of legal) {
-    const next = applyMoveRaw(state, m);
-    const val = alphaBeta(next, depth - 1, -Infinity, Infinity, !maximizing, 1, 2, ctx);
-    scored.push({ move: m, score: val });
+  let candidates = legal.map((m) => ({
+    move: m,
+    score: 0,
+    next: applyMoveRaw(state, m),
+  }));
+
+  for (let d = 1; d <= targetDepth; d++) {
+    const nextRound: { move: Move; score: number; next: BoardState }[] = [];
+    let bestSoFar = -Infinity;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      let finalVal: number;
+      if (i === 0 || d === 1) {
+        finalVal = -negamax(c.next, d - 1, -Infinity, Infinity, 1, 1, true, ctx);
+      } else {
+        // Zero-window PVS at root: reject inferior moves instantly, only re-search if beating bestSoFar
+        finalVal = -negamax(c.next, d - 1, -bestSoFar - 1, -bestSoFar, 1, 1, true, ctx);
+        if (!ctx.aborted && finalVal > bestSoFar) {
+          finalVal = -negamax(c.next, d - 1, -Infinity, -bestSoFar, 1, 1, true, ctx);
+        }
+      }
+      if (ctx.aborted && d > 1) break;
+      if (finalVal > bestSoFar) bestSoFar = finalVal;
+      nextRound.push({ move: c.move, score: finalVal, next: c.next });
+    }
+
+    if (ctx.aborted && d > 1) {
+      break;
+    }
+    nextRound.sort((a, b) => b.score - a.score);
+    candidates = nextRound;
   }
 
-  scored.sort((a, b) => (maximizing ? b.score - a.score : a.score - b.score));
+  const scoredWhite = candidates.map((c) => ({
+    move: c.move,
+    evalCp: Math.round(c.score * turnSign),
+  }));
 
-  if (skillLevel <= 2 && scored.length > 2) {
-    const pool = scored.slice(0, Math.min(4, scored.length));
+  if (skillLevel <= 2 && scoredWhite.length > 2) {
+    const pool = scoredWhite.slice(0, Math.min(4, scoredWhite.length));
     const pick = pool[Math.floor(Math.random() * pool.length)];
-    return { move: pick.move, evalCp: pick.score };
+    return { move: pick.move, evalCp: pick.evalCp };
   }
-  if (skillLevel <= 4 && scored.length > 1 && Math.random() < 0.28) {
-    const pick = scored[1];
-    return { move: pick.move, evalCp: pick.score };
+  if (skillLevel <= 4 && scoredWhite.length > 1 && Math.random() < 0.25) {
+    return { move: scoredWhite[1].move, evalCp: scoredWhite[1].evalCp };
   }
 
-  return { move: scored[0].move, evalCp: scored[0].score };
+  return { move: scoredWhite[0].move, evalCp: scoredWhite[0].evalCp };
 }
 
 export interface EngineLine {
@@ -499,19 +733,21 @@ export interface EngineLine {
   mateIn?: number;
   pvSan: string[];
   pvUci: string[];
+  sortScore?: number;
 }
 
-function quickBestFollowup(state: BoardState, ctx: SearchContext): Move | null {
-  const legal = orderMoves(getLegalMoves(state), state, true);
+function quickBestFollowup(state: BoardState): Move | null {
+  const legal = orderMoves(getLegalMoves(state));
   if (legal.length === 0) return null;
-  const maximizing = state.turn === 'w';
   let bestMove = legal[0];
-  let bestScore = maximizing ? -Infinity : Infinity;
+  let bestScore = -Infinity;
+  const limit = Math.min(legal.length, 10);
 
-  for (const m of legal.slice(0, 14)) {
+  for (let i = 0; i < limit; i++) {
+    const m = legal[i];
     const next = applyMoveRaw(state, m);
-    const val = alphaBeta(next, 1, -Infinity, Infinity, !maximizing, 1, 1, ctx);
-    if (maximizing ? val > bestScore : val < bestScore) {
+    const val = -(state.turn === 'w' ? -1 : 1) * evaluateStaticWhite(next);
+    if (val > bestScore) {
       bestScore = val;
       bestMove = m;
     }
@@ -526,26 +762,26 @@ function extractPvLine(
 ): { pvSan: string[]; pvUci: string[] } {
   const pvSan: string[] = [];
   const pvUci: string[] = [];
-  const seenKeys = new Set<string>();
+  const seenKeys = new Set<number>();
   let cur = startNext;
 
   for (let step = 0; step < maxSteps; step++) {
-    const term = evaluateGameResult(cur);
-    if (term) break;
-    const posK = `${positionKey(cur)}|${cur.turn}`;
-    if (seenKeys.has(posK)) break;
-    seenKeys.add(posK);
+    if (checkInstantVariantTerminal(cur)) break;
+    const h = hashBoardState(cur);
+    if (seenKeys.has(h.key)) break;
+    seenKeys.add(h.key);
 
     const legal = getLegalMoves(cur);
     if (legal.length === 0) break;
 
-    const ttHit = ctx.tt.get(posK);
-    let followMove = ttHit?.bestUci
-      ? legal.find((m) => moveToUci(m) === ttHit.bestUci) || null
-      : null;
+    const ttHit = ctx.tt.get(h.key);
+    let followMove: Move | null = null;
+    if (ttHit && ttHit.hi === h.hi && ttHit.bestId !== 0) {
+      followMove = legal.find((m) => packMove(m) === ttHit.bestId) || null;
+    }
 
     if (!followMove) {
-      followMove = quickBestFollowup(cur, ctx);
+      followMove = quickBestFollowup(cur);
     }
     if (!followMove) break;
 
@@ -558,58 +794,111 @@ function extractPvLine(
   return { pvSan, pvUci };
 }
 
-export function analyzePositionMultiPv(state: BoardState, numLines = 3, depth = 4): EngineLine[] {
-  const rootLegal = orderMoves(getLegalMoves(state), state, true);
-  if (rootLegal.length === 0) return [];
-  const maximizing = state.turn === 'w';
-  const effectiveDepth =
-    state.variant === 'crazyhouse' || state.variant === 'horde'
-      ? Math.min(2, depth)
-      : Math.max(1, depth);
+function getEloDepthCap(targetElo: number): number {
+  if (targetElo >= 2500) return 99;
+  if (targetElo >= 2200) return 5;
+  if (targetElo >= 1800) return 4;
+  if (targetElo >= 1400) return 3;
+  if (targetElo >= 1000) return 2;
+  return 1;
+}
 
-  const ctx = createSearchContext(effectiveDepth >= 5 ? 3200 : 1800);
+function getEloNoiseCp(targetElo: number): number {
+  if (targetElo >= 2500) return 0;
+  const clamped = Math.max(600, Math.min(2500, targetElo));
+  const weakness = (2500 - clamped) / 1900;
+  return Math.round(380 * weakness * weakness + 25 * weakness);
+}
+
+function deterministicEloJitter(
+  posKey: number,
+  moveId: number,
+  targetElo: number,
+  amplitudeCp: number
+): number {
+  if (amplitudeCp <= 0) return 0;
+  let x = (posKey ^ Math.imul(moveId, 0x9e3779b1) ^ Math.imul(targetElo, 0x85ebca6b)) >>> 0;
+  x ^= x >>> 16;
+  x = Math.imul(x, 0x7feb352d) >>> 0;
+  x ^= x >>> 15;
+  x = Math.imul(x, 0x846ca68b) >>> 0;
+  x ^= x >>> 16;
+  // Centered pseudo-triangular distribution (-amplitudeCp .. +amplitudeCp)
+  const u1 = (x & 0xffff) / 65535;
+  const u2 = ((x >>> 16) & 0xffff) / 65535;
+  return Math.round((u1 - u2) * amplitudeCp);
+}
+
+export function analyzePositionMultiPv(
+  state: BoardState,
+  numLines = 3,
+  depth = 4,
+  sharedCtx?: SearchContext,
+  rootMoveUcis?: string[],
+  targetElo = 2600
+): EngineLine[] {
+  const allRootLegal = orderMoves(getLegalMoves(state));
+  if (allRootLegal.length === 0) return [];
+  const allowedSet = rootMoveUcis && rootMoveUcis.length > 0 ? new Set(rootMoveUcis) : null;
+  const rootLegal = allowedSet
+    ? allRootLegal.filter((m) => allowedSet.has(moveToUci(m)))
+    : allRootLegal;
+  if (rootLegal.length === 0) return [];
+
+  const clampedElo = Math.max(600, Math.min(2600, Math.round(targetElo)));
+  const eloDepthCap = getEloDepthCap(clampedElo);
+  const eloNoiseAmplitude = getEloNoiseCp(clampedElo);
+
+  const turnSign = state.turn === 'w' ? 1 : -1;
+  const baseDepth =
+    state.variant === 'crazyhouse' || state.variant === 'horde'
+      ? Math.min(2, Math.max(1, depth))
+      : Math.max(1, depth);
+  const effectiveDepth = Math.min(baseDepth, eloDepthCap);
+
+  const budgetMs = sharedCtx
+    ? 140
+    : effectiveDepth >= 6
+    ? 1100
+    : effectiveDepth === 5
+    ? 750
+    : effectiveDepth === 4
+    ? 450
+    : 260;
+
+  const ctx = sharedCtx ?? createSearchContext(budgetMs);
+  if (sharedCtx) {
+    resetContextBudget(ctx, budgetMs);
+  }
+
   let orderedCandidates = rootLegal.map((m) => ({
     move: m,
     score: 0,
     next: applyMoveRaw(state, m),
   }));
 
-  // Iterative deepening with shared Transposition Table: evaluates ALL root moves cleanly,
-  // tightening root bounds outside the top-K lines once K lines are established.
   for (let d = 1; d <= effectiveDepth; d++) {
     const nextScored: { move: Move; score: number; next: BoardState }[] = [];
     const topScores: number[] = [];
 
     for (let i = 0; i < orderedCandidates.length; i++) {
       const cand = orderedCandidates[i];
-      let rootAlpha = -Infinity;
-      let rootBeta = Infinity;
+      let boundBeta = Infinity;
 
-      if (d >= 2 && topScores.length >= numLines) {
+      if (d >= 2 && topScores.length >= numLines && eloNoiseAmplitude === 0) {
         const kthBest = topScores[numLines - 1];
         if (Number.isFinite(kthBest)) {
-          if (maximizing) {
-            rootAlpha = kthBest - 1;
-          } else {
-            rootBeta = kthBest + 1;
-          }
+          // Since negamax maximizes from root turn's perspective, reject child scores below kthBest
+          boundBeta = -kthBest + 1;
         }
       }
 
-      const score = alphaBeta(
-        cand.next,
-        d - 1,
-        rootAlpha,
-        rootBeta,
-        !maximizing,
-        1,
-        2,
-        ctx
-      );
+      const childScore = negamax(cand.next, d - 1, -Infinity, boundBeta, 1, 1, true, ctx);
+      const score = -childScore;
       nextScored.push({ move: cand.move, score, next: cand.next });
 
       topScores.push(score);
-      topScores.sort((a, b) => (maximizing ? b - a : a - b));
+      topScores.sort((a, b) => b - a);
       if (topScores.length > numLines) topScores.length = numLines;
 
       if (ctx.aborted && d > 1) {
@@ -617,36 +906,61 @@ export function analyzePositionMultiPv(state: BoardState, numLines = 3, depth = 
       }
     }
     if (ctx.aborted && d > 1) {
-      // Keep completed previous depth scores rather than partial results
       break;
     }
-    nextScored.sort((a, b) => (maximizing ? b.score - a.score : a.score - b.score));
+    nextScored.sort((a, b) => b.score - a.score);
     orderedCandidates = nextScored;
   }
 
-  return orderedCandidates.slice(0, numLines).map((cand, idx) => {
+  let rankedCandidates: { move: Move; score: number; next: BoardState; sortScore: number }[] =
+    orderedCandidates.map((cand) => ({ ...cand, sortScore: cand.score }));
+  if (eloNoiseAmplitude > 0 && orderedCandidates.length > 1) {
+    const posKey = hashBoardState(state).key;
+    rankedCandidates = orderedCandidates
+      .map((cand) => {
+        const rawJitter = deterministicEloJitter(
+          posKey,
+          packMove(cand.move),
+          clampedElo,
+          eloNoiseAmplitude
+        );
+        const jitter =
+          Math.abs(cand.score) > MATE_THRESHOLD && clampedElo >= 1200
+            ? Math.round(rawJitter * 0.08)
+            : rawJitter;
+        return {
+          ...cand,
+          sortScore: cand.score + jitter,
+        };
+      })
+      .sort((a, b) => b.sortScore - a.sortScore);
+  }
+
+  return rankedCandidates.slice(0, numLines).map((cand, idx) => {
     const tail = extractPvLine(cand.next, ctx, 5);
-    const pvSan = [moveToSan(state, cand.move, rootLegal), ...tail.pvSan];
+    const pvSan = [moveToSan(state, cand.move, allRootLegal), ...tail.pvSan];
     const pvUci = [moveToUci(cand.move), ...tail.pvUci];
+    const evalCp = Math.round(cand.score * turnSign);
 
     let mateIn: number | undefined;
-    if (Math.abs(cand.score) > 85000) {
-      const plies = 90000 - Math.abs(cand.score);
-      mateIn = Math.max(1, Math.ceil(plies / 2)) * (cand.score > 0 ? 1 : -1);
+    if (Math.abs(evalCp) > MATE_THRESHOLD) {
+      const plies = MATE_SCORE - Math.abs(evalCp);
+      mateIn = Math.max(1, Math.ceil(plies / 2)) * (evalCp > 0 ? 1 : -1);
     }
 
     return {
       rank: idx + 1,
-      evalCp: cand.score,
+      evalCp,
       mateIn,
       pvSan,
       pvUci,
+      sortScore: cand.sortScore,
     };
   });
 }
 
 export function findThreatLine(state: BoardState, depth = 3): EngineLine | null {
-  if (evaluateGameResult(state)) return null;
+  if (checkInstantVariantTerminal(state)) return null;
   if (isInCheck(state.board, state.turn, state.variant)) return null;
   const oppTurn: PieceColor = state.turn === 'w' ? 'b' : 'w';
   if (isInCheck(state.board, oppTurn, state.variant)) return null;
@@ -656,7 +970,7 @@ export function findThreatLine(state: BoardState, depth = 3): EngineLine | null 
     turn: oppTurn,
     enPassant: null,
   };
-  const lines = analyzePositionMultiPv(oppState, 1, Math.min(3, depth));
+  const lines = analyzePositionMultiPv(oppState, 1, Math.min(2, depth));
   return lines[0] || null;
 }
 
@@ -664,8 +978,8 @@ export function formatEval(evalCp: number, mateIn?: number): string {
   if (mateIn !== undefined) {
     return `${mateIn > 0 ? '#' : '-#'}${Math.abs(mateIn)}`;
   }
-  if (Math.abs(evalCp) > 85000) {
-    const plies = 90000 - Math.abs(evalCp);
+  if (Math.abs(evalCp) > MATE_THRESHOLD) {
+    const plies = MATE_SCORE - Math.abs(evalCp);
     const moves = Math.max(1, Math.ceil(plies / 2));
     return `${evalCp > 0 ? '#' : '-#'}${moves}`;
   }
@@ -674,18 +988,42 @@ export function formatEval(evalCp: number, mateIn?: number): string {
 }
 
 export function evalToWhitePercent(evalCp: number): number {
-  if (Math.abs(evalCp) > 85000) return evalCp > 0 ? 98 : 2;
-  // Smooth sigmoid mapping [-800..800] -> [5..95]
+  if (Math.abs(evalCp) > MATE_THRESHOLD) return evalCp > 0 ? 98 : 2;
   const clamped = Math.max(-1000, Math.min(1000, evalCp));
   const pct = 50 + 45 * (2 / (1 + Math.exp(-0.004 * clamped)) - 1);
   return Math.max(4, Math.min(96, pct));
 }
 
-export function analyzeGameMoves(
+export interface PositionEvalSnapshot {
+  index: number;
+  best: EngineLine | null;
+  evalCp: number;
+}
+
+export function evaluatePositionBatch(
+  items: { index: number; fen: string }[],
+  variant: BoardState['variant'],
+  depth = 3,
+  onProgress?: (done: number, total: number) => void
+): PositionEvalSnapshot[] {
+  const sharedCtx = createSearchContext(140);
+  const results: PositionEvalSnapshot[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const { index, fen } = items[i];
+    const st = parseFen(fen, variant);
+    const best = analyzePositionMultiPv(st, 1, depth, sharedCtx)[0] || null;
+    const evalCp = best ? best.evalCp : evaluatePosition(st);
+    results.push({ index, best, evalCp });
+    onProgress?.(i + 1, items.length);
+  }
+  return results;
+}
+
+export function finalizeGameAnalysis(
   fens: string[],
   moves: Move[],
   variant: BoardState['variant'],
-  onProgress?: (done: number, total: number) => void
+  snapshotsByIndex: Map<number, PositionEvalSnapshot>
 ): {
   analyzed: AnalyzedMove[];
   accuracy: { w: number; b: number };
@@ -700,28 +1038,21 @@ export function analyzeGameMoves(
   let bCount = 0;
 
   const total = Math.min(moves.length, Math.max(0, fens.length - 1));
-  let cachedBeforeLine: EngineLine | undefined = undefined;
-  let cachedEvalBefore: number | undefined = undefined;
 
   for (let i = 0; i < total; i++) {
     const stateBefore = parseFen(fens[i], variant);
     const mv = moves[i];
-    const best = cachedBeforeLine ?? analyzePositionMultiPv(stateBefore, 1, 3)[0];
-    const evalBefore =
-      cachedEvalBefore ?? (best ? best.evalCp : evaluatePosition(stateBefore));
-
+    const beforeSnap = snapshotsByIndex.get(i);
+    const afterSnap = snapshotsByIndex.get(i + 1);
+    const best = beforeSnap?.best ?? null;
+    const evalBefore = beforeSnap ? beforeSnap.evalCp : evaluatePosition(stateBefore);
     const stateAfter = parseFen(fens[i + 1], variant);
-    const afterBest = analyzePositionMultiPv(stateAfter, 1, 3)[0];
-    const evalAfter = afterBest ? afterBest.evalCp : evaluatePosition(stateAfter);
-
-    // Reuse evalAfter and best line of stateAfter as evalBefore of ply i + 1
-    cachedBeforeLine = afterBest;
-    cachedEvalBefore = evalAfter;
+    const evalAfter = afterSnap ? afterSnap.evalCp : evaluatePosition(stateAfter);
 
     const mover = mv.color;
     const bothWinningMate =
-      Math.abs(evalBefore) > 85000 &&
-      Math.abs(evalAfter) > 85000 &&
+      Math.abs(evalBefore) > MATE_THRESHOLD &&
+      Math.abs(evalAfter) > MATE_THRESHOLD &&
       Math.sign(evalBefore) === Math.sign(evalAfter) &&
       (mover === 'w' ? evalBefore > 0 : evalBefore < 0);
     const rawLoss = bothWinningMate
@@ -740,7 +1071,7 @@ export function analyzeGameMoves(
     }
 
     let classification: AnalyzedMove['classification'] = 'Good';
-    const isTopChoice = best && best.pvUci[0] === moveToUci(mv);
+    const isTopChoice = Boolean(best && best.pvUci[0] === moveToUci(mv));
     const enemyColor: PieceColor = mover === 'w' ? 'b' : 'w';
     const landedAttacked = isSquareAttacked(stateAfter.board, mv.to[0], mv.to[1], enemyColor);
     const capturedVal = mv.captured ? PIECE_VALUES[mv.captured] : 0;
@@ -777,7 +1108,6 @@ export function analyzeGameMoves(
       classification,
     });
 
-    // Automatically generate tactical puzzle from mistakes/blunders where best line is strong
     if (
       (classification === 'Mistake' || classification === 'Blunder') &&
       best &&
@@ -795,8 +1125,6 @@ export function analyzeGameMoves(
         source: 'From Your Game',
       });
     }
-
-    onProgress?.(i + 1, total);
   }
 
   const wAcpl = wCount > 0 ? Math.round(wLossSum / wCount) : 0;
@@ -809,6 +1137,34 @@ export function analyzeGameMoves(
     acpl: { w: wAcpl, b: bAcpl },
     extractedPuzzles,
   };
+}
+
+export function analyzeGameMoves(
+  fens: string[],
+  moves: Move[],
+  variant: BoardState['variant'],
+  onProgress?: (done: number, total: number) => void
+): {
+  analyzed: AnalyzedMove[];
+  accuracy: { w: number; b: number };
+  acpl: { w: number; b: number };
+  extractedPuzzles: Puzzle[];
+} {
+  const total = Math.min(moves.length, Math.max(0, fens.length - 1));
+  const items = Array.from({ length: total + 1 }, (_, idx) => ({
+    index: idx,
+    fen: fens[idx],
+  }));
+  const batch = evaluatePositionBatch(items, variant, 3, (done) => {
+    if (done >= 1 && done <= total) {
+      onProgress?.(done, total);
+    }
+  });
+  const map = new Map<number, PositionEvalSnapshot>();
+  for (const snap of batch) {
+    map.set(snap.index, snap);
+  }
+  return finalizeGameAnalysis(fens, moves, variant, map);
 }
 
 export interface TablebaseResult {
@@ -845,7 +1201,6 @@ export function probeTablebase(state: BoardState): TablebaseResult {
   const bPieces = pieces.filter((p) => p.color === 'b' && p.type !== 'k');
   const turn = state.turn;
 
-  // Compute exact 3-ply tactical search for best endgame moves
   const lines = analyzePositionMultiPv(state, 5, 3);
   const bestMoves = lines.map((l) => {
     let outcome = 'Draw';
@@ -859,7 +1214,6 @@ export function probeTablebase(state: BoardState): TablebaseResult {
     return { san: l.pvSan[0], uci: l.pvUci[0], outcome };
   });
 
-  // Theoretical endgame verdicts
   let wdl: TablebaseResult['wdl'] = 'Draw';
   let dtzText = 'DTZ 0 · Theoretical Draw';
   let explanation = 'Balanced material with equalized defensive resources.';
@@ -880,7 +1234,6 @@ export function probeTablebase(state: BoardState): TablebaseResult {
     };
   }
 
-  // K vs K, KN vs K, KB vs K
   if (wPieces.length + bPieces.length === 0) {
     wdl = 'Draw';
     dtzText = 'Dead Draw (K vs K)';
