@@ -14,6 +14,7 @@ import {
   getLegalMoves,
   moveToUci,
   parseFen,
+  sanToMove,
   VARIANTS,
 } from '../engine/chessEngine';
 import { detectOpeningFromMoves } from '../data/openings';
@@ -53,6 +54,7 @@ interface ServerArenaRoom {
   fen: string;
   turn: PieceColor;
   moves: Move[];
+  moveTimesMs?: number[];
   fens: string[];
   whiteName: string;
   blackName: string;
@@ -60,6 +62,9 @@ interface ServerArenaRoom {
   blackIsGuest: boolean;
   whiteMs: number;
   blackMs: number;
+  whiteLagMs?: number;
+  blackLagMs?: number;
+  abortDeadlineAt?: number | null;
   status: 'waiting' | 'active' | 'finished';
   winner: PieceColor | 'draw' | null;
   resultReason: string | null;
@@ -67,14 +72,18 @@ interface ServerArenaRoom {
   takebackOfferBy: PieceColor | null;
   rematchVotes: { w: boolean; b: boolean };
   series: { w: number; b: number; draws: number; round: number };
+  disconnectDeadlines?: { w: number | null; b: number | null };
   spectatorCount: number;
   chat: LiveRoomChat[];
+  spectatorChat?: LiveRoomChat[];
 }
 
 interface LiveMultiplayerBoardProps {
   prefs: UserPreferences;
+  games?: GameRecord[];
   authUser: AuthUser | null;
   authToken: string | null;
+  userElo?: number;
   initialChallengeRoomId?: string | null;
   initialSpectateRoomId?: string | null;
   onClearExternalRoom?: () => void;
@@ -90,19 +99,37 @@ interface LiveMultiplayerBoardProps {
   onPredictionWin?: (coins: number, label: string) => void;
 }
 
-const LIVE_TIME_CONTROLS = ['1+0', '3+0', '3+2', '5+0', '5+3', '10+0'];
+const LIVE_TIME_CONTROLS = ['0.25+0', '0.5+0', '1+0', '3+0', '3+2', '5+0', '5+3', '10+0'];
 
-function formatMs(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
+const ODDS_FENS: { id: string; label: string; fen: string }[] = [
+  { id: 'even', label: 'Standard (Even)', fen: '' },
+  { id: 'pawn', label: 'Pawn Odds (-f7)', fen: 'rnbqkbnr/ppppp1pp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1' },
+  { id: 'knight', label: 'Knight Odds (-Nb8)', fen: 'r1bqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1' },
+  { id: 'rook', label: 'Rook Odds (-Ra8)', fen: '1nbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQk - 0 1' },
+  { id: 'queen', label: 'Queen Odds (-Qd8)', fen: 'rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1' },
+];
+
+function formatMs(ms: number, tenthsPolicy: 'always' | 'under10' | 'never' = 'under10'): string {
+  const safeMs = Math.max(0, ms);
+  const totalSec = Math.floor(safeMs / 1000);
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
-  return `${m}:${s.toString().padStart(2, '0')}`;
+  const tenths = Math.floor((safeMs % 1000) / 100);
+  const showTenths =
+    tenthsPolicy === 'always' || (tenthsPolicy === 'under10' && safeMs < 10_000);
+  return showTenths
+    ? `${m}:${s.toString().padStart(2, '0')}.${tenths}`
+    : `${m}:${s.toString().padStart(2, '0')}`;
 }
+
+const SEAT_STORAGE_KEY = 'caissa_live_seat_v1';
 
 export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
   prefs,
+  games = [],
   authUser,
   authToken,
+  userElo,
   initialChallengeRoomId = null,
   initialSpectateRoomId = null,
   onClearExternalRoom,
@@ -112,24 +139,50 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
 }) => {
   const [variant, setVariant] = useState<ChessVariant>('standard');
   const [timeControl, setTimeControl] = useState<string>('5+0');
+  const [colorPref, setColorPref] = useState<'random' | 'w' | 'b'>('random');
+  const [excludeProvisional, setExcludeProvisional] = useState(false);
+  const [oddsId, setOddsId] = useState<string>('even');
   const [room, setRoom] = useState<ServerArenaRoom | null>(null);
   const [myColor, setMyColor] = useState<PieceColor | 'spectator' | null>(null);
   const [queueWaiting, setQueueWaiting] = useState(false);
+  const [queueBandInfo, setQueueBandInfo] = useState<{ eloBand: number; waitedSec: number } | null>(null);
   const [joinCode, setJoinCode] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [flipped, setFlipped] = useState(false);
+  const [chatTab, setChatTab] = useState<'player' | 'spectator'>('player');
   const [chatInput, setChatInput] = useState('');
+  const [sanInput, setSanInput] = useState('');
+  const sanInputRef = useRef<HTMLInputElement | null>(null);
   const [localClocks, setLocalClocks] = useState<{ w: number; b: number }>({ w: 300_000, b: 300_000 });
+  const [myLagMs, setMyLagMs] = useState<number>(18);
   const [premoveQueue, setPremoveQueue] = useState<QueuedPremove[]>([]);
   const [spectatorPick, setSpectatorPick] = useState<'w' | 'b' | 'draw' | null>(null);
   const [predictionSettledKey, setPredictionSettledKey] = useState<string>('');
+  const [graceTickMs, setGraceTickMs] = useState<number>(() => Date.now());
   const premovesEnabled = prefs.premoveEnabled !== false;
 
   const wsRef = useRef<WebSocket | null>(null);
   const recordedRoundRef = useRef<string>('');
   const authTokenRef = useRef<string | null>(authToken);
   authTokenRef.current = authToken;
+  const effectiveElo = userElo ?? authUser?.rating ?? 1600;
+
+  const saveSeatSession = (roomId: string, seatToken: string, color: PieceColor) => {
+    try {
+      sessionStorage.setItem(SEAT_STORAGE_KEY, JSON.stringify({ roomId, seatToken, myColor: color }));
+    } catch {
+      // ignore
+    }
+  };
+
+  const clearSeatSession = () => {
+    try {
+      sessionStorage.removeItem(SEAT_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  };
 
   const ensureSocket = (onReady: (sock: WebSocket) => void) => {
     const existing = wsRef.current;
@@ -153,18 +206,31 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
           type?: string;
           roomId?: string;
           myColor?: PieceColor | 'spectator';
+          seatToken?: string;
+          eloBand?: number;
+          waitedSec?: number;
           room?: ServerArenaRoom;
           error?: string;
         };
         if (msg.type === 'queue:waiting') {
           setQueueWaiting(true);
+          setQueueBandInfo({
+            eloBand: typeof msg.eloBand === 'number' ? msg.eloBand : 150,
+            waitedSec: typeof msg.waitedSec === 'number' ? msg.waitedSec : 0,
+          });
           setErrorMsg(null);
         } else if (msg.type === 'room:assigned' && msg.myColor) {
           setMyColor(msg.myColor);
           setQueueWaiting(false);
+          setQueueBandInfo(null);
           setErrorMsg(null);
+          if (msg.seatToken && msg.roomId && (msg.myColor === 'w' || msg.myColor === 'b')) {
+            saveSeatSession(msg.roomId, msg.seatToken, msg.myColor);
+          }
           if (msg.myColor === 'b') setFlipped(true);
           else if (msg.myColor === 'w') setFlipped(false);
+        } else if (msg.type === 'room:reconnect_failed') {
+          clearSeatSession();
         } else if (msg.type === 'room:state' && msg.room) {
           const nextRoom = msg.room;
           setRoom((prev) => {
@@ -177,9 +243,15 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
             return nextRoom;
           });
           setLocalClocks({ w: nextRoom.whiteMs, b: nextRoom.blackMs });
+        } else if (msg.type === 'room:pong') {
+          const sentAt = Number((msg as { sentAt?: number }).sentAt);
+          if (Number.isFinite(sentAt) && sentAt > 0) {
+            setMyLagMs(Math.max(4, Math.min(2000, Date.now() - sentAt)));
+          }
         } else if (msg.type === 'arena:error' && msg.error) {
           setErrorMsg(msg.error);
           setQueueWaiting(false);
+          setQueueBandInfo(null);
         }
       } catch {
         // Ignore malformed server payload
@@ -188,6 +260,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
     ws.addEventListener('close', () => {
       if (wsRef.current === ws) wsRef.current = null;
       setQueueWaiting(false);
+      setQueueBandInfo(null);
     });
   };
 
@@ -239,20 +312,90 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
       });
       onClearExternalRoom?.();
     }
+    // Attempt auto-reconnect if a previous seat exists in sessionStorage
+    if (!initialChallengeRoomId && !initialSpectateRoomId) {
+      try {
+        const rawSeat = sessionStorage.getItem(SEAT_STORAGE_KEY);
+        if (rawSeat) {
+          const parsed = JSON.parse(rawSeat) as { roomId?: string; seatToken?: string };
+          if (parsed.roomId && parsed.seatToken) {
+            ensureSocket((ws) => {
+              ws.send(
+                JSON.stringify({
+                  type: 'room:reconnect',
+                  roomId: parsed.roomId,
+                  seatToken: parsed.seatToken,
+                  token: authTokenRef.current,
+                })
+              );
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialChallengeRoomId, initialSpectateRoomId]);
 
-  // Smooth client-side clock interpolation for active room
+  // Update tick for disconnect grace OR Move-1 20s abort bar
   useEffect(() => {
-    if (!room || room.status !== 'active' || room.moves.length === 0) return;
-    const timer = window.setInterval(() => {
-      setLocalClocks((prev) => ({
-        w: room.turn === 'w' ? Math.max(0, prev.w - 1000) : prev.w,
-        b: room.turn === 'b' ? Math.max(0, prev.b - 1000) : prev.b,
-      }));
-    }, 1000);
+    const hasDeadline = Boolean(
+      room?.disconnectDeadlines?.w ||
+        room?.disconnectDeadlines?.b ||
+        (room?.abortDeadlineAt && (room?.moves?.length || 0) < 2)
+    );
+    if (!hasDeadline || room?.status !== 'active') return;
+    setGraceTickMs(Date.now());
+    const timer = window.setInterval(() => setGraceTickMs(Date.now()), 500);
     return () => window.clearInterval(timer);
-  }, [room?.id, room?.status, room?.turn, room?.moves.length]);
+  }, [room?.disconnectDeadlines?.w, room?.disconnectDeadlines?.b, room?.abortDeadlineAt, room?.moves?.length, room?.status]);
+
+  // Smooth client-side clock interpolation + real ping lag heartbeat
+  useEffect(() => {
+    if (!room || room.status !== 'active') return;
+    const pingTimer = window.setInterval(() => {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'room:ping',
+            roomId: room.id,
+            lagMs: myLagMs,
+            sentAt: Date.now(),
+          })
+        );
+      }
+    }, 5000);
+    const clockTimer =
+      room.moves.length >= 2
+        ? window.setInterval(() => {
+            setLocalClocks((prev) => ({
+              w: room.turn === 'w' ? Math.max(0, prev.w - 100) : prev.w,
+              b: room.turn === 'b' ? Math.max(0, prev.b - 100) : prev.b,
+            }));
+          }, 100)
+        : undefined;
+    return () => {
+      window.clearInterval(pingTimer);
+      if (clockTimer) window.clearInterval(clockTimer);
+    };
+  }, [room?.id, room?.status, room?.turn, room?.moves.length, myLagMs]);
+
+  // Enter-to-focus SAN keyboard input when enabled
+  useEffect(() => {
+    if (!prefs.sanKeyboardInput || !room || room.status !== 'active') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && document.activeElement !== sanInputRef.current) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          e.preventDefault();
+          sanInputRef.current?.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [prefs.sanKeyboardInput, room?.status]);
 
   // Record finished match + confetti celebration
   useEffect(() => {
@@ -304,6 +447,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
         openingEco: opening.eco,
         openingName: opening.name,
         userColor: myColor,
+        moveTimesMs: Array.isArray(room.moveTimesMs) ? room.moveTimesMs : undefined,
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -371,6 +515,9 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
           type: 'queue:join',
           variant,
           timeControl,
+          elo: effectiveElo,
+          colorPref,
+          excludeProvisional,
           token: authToken,
         })
       );
@@ -380,16 +527,19 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
   const handleCancelQueue = () => {
     wsRef.current?.send(JSON.stringify({ type: 'queue:leave' }));
     setQueueWaiting(false);
+    setQueueBandInfo(null);
   };
 
   const handleCreateChallenge = () => {
     setErrorMsg(null);
+    const chosenOdds = ODDS_FENS.find((o) => o.id === oddsId);
     ensureSocket((ws) => {
       ws.send(
         JSON.stringify({
           type: 'room:create',
           variant,
           timeControl,
+          customInitialFen: variant === 'standard' && chosenOdds?.fen ? chosenOdds.fen : undefined,
           token: authToken,
         })
       );
@@ -443,6 +593,54 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
     ? `${window.location.origin}${window.location.pathname}?challenge=${room.id}`
     : '';
 
+  const tenthsPolicy = prefs.tenthsDisplay || 'under10';
+  const topLag = room ? (topSide === 'w' ? room.whiteLagMs ?? myLagMs : room.blackLagMs ?? myLagMs) : myLagMs;
+  const bottomLag = room ? (bottomSide === 'w' ? room.whiteLagMs ?? myLagMs : room.blackLagMs ?? myLagMs) : myLagMs;
+  const oppPlayerName =
+    room && (myColor === 'w' || myColor === 'b')
+      ? myColor === 'w'
+        ? room.blackName
+        : room.whiteName
+      : '';
+  const h2hStats = useMemo(() => {
+    if (!oppPlayerName || oppPlayerName.includes('Waiting')) return null;
+    const vsGames = games.filter(
+      (g) =>
+        g.white.toLowerCase() === oppPlayerName.toLowerCase() ||
+        g.black.toLowerCase() === oppPlayerName.toLowerCase()
+    );
+    let w = 0;
+    let d = 0;
+    let l = 0;
+    for (const g of vsGames) {
+      if (g.result === '1/2-1/2') d++;
+      else if (
+        (g.white.toLowerCase() === oppPlayerName.toLowerCase() && g.result === '0-1') ||
+        (g.black.toLowerCase() === oppPlayerName.toLowerCase() && g.result === '1-0')
+      )
+        w++;
+      else l++;
+    }
+    return { total: vsGames.length, w, d, l };
+  }, [oppPlayerName, games]);
+
+  const renderLagBars = (ms: number) => {
+    const bars = ms < 60 ? 4 : ms < 140 ? 3 : ms < 280 ? 2 : 1;
+    return (
+      <span className="inline-flex items-end gap-[2px] h-3" title={`Ping ${ms}ms`}>
+        {[1, 2, 3, 4].map((lvl) => (
+          <span
+            key={lvl}
+            className={`w-[2.5px] rounded-xs ${
+              lvl <= bars ? (bars >= 3 ? 'bg-emerald-500' : 'bg-amber-500') : 'bg-stone-300 dark:bg-zinc-700'
+            }`}
+            style={{ height: `${lvl * 25}%` }}
+          />
+        ))}
+      </span>
+    );
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
       {/* Board Column */}
@@ -463,6 +661,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
                   Guest
                 </span>
               )}
+              {room && renderLagBars(topLag)}
             </div>
             <MaterialStrip state={boardState} side={topSide} pieceSet={prefs.pieceSet} />
           </div>
@@ -473,7 +672,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
                 : 'bg-stone-100 dark:bg-zinc-800 text-stone-800 dark:text-zinc-200'
             }`}
           >
-            {formatMs(topSide === 'w' ? localClocks.w : localClocks.b)}
+            {formatMs(topSide === 'w' ? localClocks.w : localClocks.b, tenthsPolicy)}
           </span>
         </div>
 
@@ -500,6 +699,10 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
           autoQueen={prefs.autoQueen}
           confirmMove={prefs.confirmMove}
           moveMethod={prefs.moveMethod}
+          blindfoldMode={prefs.blindfoldMode}
+          board3d={prefs.board3d}
+          castlingStyle={prefs.castlingStyle}
+          screenReaderMode={prefs.screenReaderMode}
           premoveQueue={premovesEnabled ? premoveQueue : []}
           onPremoveQueueChange={premovesEnabled ? setPremoveQueue : undefined}
           lastMove={lastMove}
@@ -544,6 +747,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
                       Guest
                     </span>
                   )}
+              {room && renderLagBars(bottomLag)}
             </div>
             <MaterialStrip state={boardState} side={bottomSide} pieceSet={prefs.pieceSet} />
           </div>
@@ -554,7 +758,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
                 : 'bg-stone-100 dark:bg-zinc-800 text-stone-800 dark:text-zinc-200'
             }`}
           >
-            {formatMs(bottomSide === 'w' ? localClocks.w : localClocks.b)}
+            {formatMs(bottomSide === 'w' ? localClocks.w : localClocks.b, tenthsPolicy)}
           </span>
         </div>
       </div>
@@ -596,36 +800,93 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-medium text-stone-600 dark:text-zinc-400 mb-1">
-                  Time Control
+                  Time Control (incl. Ultrabullet)
                 </label>
-                <div className="grid grid-cols-3 gap-1">
+                <div className="grid grid-cols-4 gap-1">
                   {LIVE_TIME_CONTROLS.map((tc) => (
                     <button
                       key={tc}
                       type="button"
                       onClick={() => setTimeControl(tc)}
-                      className={`py-1.5 rounded border text-xs font-mono font-semibold ${
+                      className={`py-1.5 rounded border text-[11px] font-mono font-semibold ${
                         timeControl === tc
                           ? 'border-emerald-600 bg-emerald-600 text-white'
                           : 'border-stone-200 dark:border-zinc-700 text-stone-700 dark:text-zinc-300'
                       }`}
                     >
-                      {tc}
+                      {tc === '0.25+0' ? '¼+0' : tc === '0.5+0' ? '½+0' : tc}
                     </button>
                   ))}
                 </div>
               </div>
             </div>
 
+            <div className="grid grid-cols-2 gap-3 text-xs pt-1">
+              <div>
+                <label className="block text-[11px] font-medium text-stone-600 dark:text-zinc-400 mb-1">
+                  Color Preference
+                </label>
+                <div className="flex gap-1">
+                  {(['random', 'w', 'b'] as const).map((cp) => (
+                    <button
+                      key={cp}
+                      type="button"
+                      onClick={() => setColorPref(cp)}
+                      className={`flex-1 py-1 rounded border text-[11px] font-semibold ${
+                        colorPref === cp
+                          ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                          : 'border-stone-200 dark:border-zinc-700'
+                      }`}
+                    >
+                      {cp === 'random' ? 'Random' : cp === 'w' ? 'White' : 'Black'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-stone-600 dark:text-zinc-400 mb-1">
+                  Challenge Piece Odds
+                </label>
+                <select
+                  value={oddsId}
+                  onChange={(e) => setOddsId(e.target.value)}
+                  className="w-full px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-[11px]"
+                >
+                  {ODDS_FENS.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-stone-600 dark:text-zinc-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={excludeProvisional}
+                onChange={(e) => setExcludeProvisional(e.target.checked)}
+                className="accent-emerald-600"
+              />
+              Exclude provisional (?) opponents in quick pairing
+            </label>
+
             {queueWaiting ? (
               <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-amber-900 dark:text-amber-200">
-                  Searching for human opponent ({variant} · {timeControl})...
-                </span>
+                <div className="space-y-0.5">
+                  <div className="font-medium text-amber-900 dark:text-amber-200">
+                    Searching for human opponent ({variant} · {timeControl})...
+                  </div>
+                  <div className="font-mono tabular-nums text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                    Elo band {Math.max(400, effectiveElo - (queueBandInfo?.eloBand ?? 150))}–
+                    {effectiveElo + (queueBandInfo?.eloBand ?? 150)} (±{queueBandInfo?.eloBand ?? 150}) · Waited{' '}
+                    {queueBandInfo?.waitedSec ?? 0}s
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={handleCancelQueue}
-                  className="px-2.5 py-1 rounded bg-white dark:bg-zinc-900 border border-stone-300 dark:border-zinc-700 font-semibold"
+                  className="px-2.5 py-1 rounded bg-white dark:bg-zinc-900 border border-stone-300 dark:border-zinc-700 font-semibold shrink-0"
                 >
                   Cancel
                 </button>
@@ -705,6 +966,9 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    clearSeatSession();
+                    wsRef.current?.close();
+                    wsRef.current = null;
                     setRoom(null);
                     setMyColor(null);
                   }}
@@ -714,6 +978,69 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
                 </button>
               </div>
             </div>
+
+            {h2hStats && (
+              <div className="px-3 py-1.5 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 flex items-center justify-between text-[11px] text-stone-600 dark:text-zinc-400">
+                <span>Head-to-Head vs {oppPlayerName}:</span>
+                <span className="font-mono font-semibold tabular-nums text-stone-900 dark:text-zinc-100">
+                  +{h2hStats.w} ={h2hStats.d} −{h2hStats.l} ({h2hStats.total} games)
+                </span>
+              </div>
+            )}
+
+            {room.status === 'active' && room.moves.length < 2 && room.abortDeadlineAt && (() => {
+              const remAbort = Math.max(0, Math.ceil((room.abortDeadlineAt - graceTickMs) / 1000));
+              const pct = Math.min(100, Math.max(0, Math.round((remAbort / 20) * 100)));
+              return (
+                <div className="p-2 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 space-y-1 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-stone-600 dark:text-zinc-400">
+                      Move 1 Abort Countdown
+                    </span>
+                    <span className="font-mono font-bold tabular-nums">{remAbort}s</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-stone-200 dark:bg-zinc-800 overflow-hidden">
+                    <div className="h-full bg-amber-500 transition-all" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })()}
+
+            {room.status === 'active' &&
+              (room.disconnectDeadlines?.w || room.disconnectDeadlines?.b) && (() => {
+                const oppColor: PieceColor | null =
+                  myColor === 'w' ? 'b' : myColor === 'b' ? 'w' : room.disconnectDeadlines?.w ? 'w' : 'b';
+                const deadline = oppColor ? room.disconnectDeadlines?.[oppColor] : null;
+                if (!deadline) return null;
+                const remSec = Math.max(0, Math.ceil((deadline - graceTickMs) / 1000));
+                const oppName = oppColor === 'w' ? room.whiteName : room.blackName;
+                return (
+                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2 text-xs text-amber-900 dark:text-amber-200">
+                    <div className="flex items-center justify-between">
+                      <span>{oppName} disconnected — grace window</span>
+                      <span className="font-mono font-bold tabular-nums">{remSec}s</span>
+                    </div>
+                    {remSec === 0 && (myColor === 'w' || myColor === 'b') && (
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => sendRoomAction('room:claim_victory')}
+                          className="flex-1 py-1 rounded bg-emerald-600 text-white font-semibold"
+                        >
+                          Claim Victory
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => sendRoomAction('room:claim_draw')}
+                          className="flex-1 py-1 rounded border border-amber-500 font-semibold"
+                        >
+                          Call Draw
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
             {room.status === 'waiting' && (
               <div className="p-3 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2 text-xs">
@@ -806,33 +1133,67 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
 
             {/* Live Match Controls */}
             {room.status === 'active' && (myColor === 'w' || myColor === 'b') && (
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={room.moves.length === 0 || room.takebackOfferBy === myColor}
-                  onClick={() => sendRoomAction('room:takeback_request')}
-                  className="flex-1 py-1.5 px-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium disabled:opacity-40 flex items-center justify-center gap-1"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  {room.takebackOfferBy === myColor ? 'Takeback Sent' : 'Takeback'}
-                </button>
-                <button
-                  type="button"
-                  disabled={room.drawOfferBy === myColor}
-                  onClick={() => sendRoomAction('room:draw_offer')}
-                  className="flex-1 py-1.5 px-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium disabled:opacity-40 flex items-center justify-center gap-1"
-                >
-                  <Handshake className="w-3.5 h-3.5" />
-                  {room.drawOfferBy === myColor ? 'Draw Sent' : 'Offer Draw'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sendRoomAction('room:resign')}
-                  className="flex-1 py-1.5 px-2 rounded-lg border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 text-xs font-medium flex items-center justify-center gap-1"
-                >
-                  <Flag className="w-3.5 h-3.5" />
-                  Resign
-                </button>
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  {room.moves.length < 2 && (
+                    <button
+                      type="button"
+                      onClick={() => sendRoomAction('room:abort')}
+                      className="py-1.5 px-2.5 rounded-lg border border-stone-300 dark:border-zinc-700 text-xs font-semibold"
+                    >
+                      Abort Game
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={room.moves.length === 0 || room.takebackOfferBy === myColor}
+                    onClick={() => sendRoomAction('room:takeback_request')}
+                    className="flex-1 py-1.5 px-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium disabled:opacity-40 flex items-center justify-center gap-1"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    {room.takebackOfferBy === myColor ? 'Takeback Sent' : 'Takeback'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={room.drawOfferBy === myColor}
+                    onClick={() => sendRoomAction('room:draw_offer')}
+                    className="flex-1 py-1.5 px-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium disabled:opacity-40 flex items-center justify-center gap-1"
+                  >
+                    <Handshake className="w-3.5 h-3.5" />
+                    {room.drawOfferBy === myColor ? 'Draw Sent' : 'Offer Draw'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sendRoomAction('room:resign')}
+                    className="flex-1 py-1.5 px-2 rounded-lg border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 text-xs font-medium flex items-center justify-center gap-1"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    Resign
+                  </button>
+                </div>
+
+                {prefs.sanKeyboardInput && room.turn === myColor && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const mv = sanToMove(boardState, sanInput.trim());
+                      if (mv) {
+                        handleMove(mv);
+                        setSanInput('');
+                      }
+                    }}
+                    className="flex gap-1.5"
+                  >
+                    <input
+                      ref={sanInputRef}
+                      type="text"
+                      value={sanInput}
+                      onChange={(e) => setSanInput(e.target.value)}
+                      placeholder="Type SAN move (e.g. Nf3, O-O) + Enter"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono text-xs"
+                    />
+                  </form>
+                )}
               </div>
             )}
 
@@ -911,52 +1272,79 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
               </div>
             )}
 
-            {/* Live Room / Kibitz Chat */}
-            <div className="pt-2 border-t border-stone-100 dark:border-zinc-800 space-y-2">
-              <div className="text-xs font-semibold text-stone-600 dark:text-zinc-400 flex items-center gap-1.5">
-                <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
-                Live Room & Kibitz Chat
-              </div>
-              <div className="max-h-28 overflow-y-auto thin-scroll space-y-1 bg-stone-50 dark:bg-zinc-950 rounded-lg p-2 border border-stone-100 dark:border-zinc-800 text-xs">
-                {room.chat.length === 0 ? (
-                  <p className="text-stone-400 text-[11px]">Say glhf or chat with spectators.</p>
-                ) : (
-                  room.chat.map((c) => (
-                    <div key={c.id} className="leading-snug">
-                      <span className="font-semibold text-stone-800 dark:text-zinc-200">
-                        {c.author}
-                        {c.isGuest ? ' (Guest)' : ''}:{' '}
-                      </span>
-                      <span className="text-stone-600 dark:text-zinc-400">{c.text}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const clean = chatInput.trim();
-                  if (!clean) return;
-                  sendRoomAction('room:chat', { text: clean });
-                  setChatInput('');
-                }}
-                className="flex gap-1.5"
-              >
-                <input
-                  type="text"
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Chat in room..."
-                  className="flex-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
-                />
-                <button
-                  type="submit"
-                  className="px-2.5 py-1.5 rounded-lg bg-stone-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold"
+            {/* Separate Player vs Spectator Room Chat Tabs (hidden in Kid Mode) */}
+            {!prefs.kidMode && (
+              <div className="pt-2 border-t border-stone-100 dark:border-zinc-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-stone-600 dark:text-zinc-400 flex items-center gap-1.5">
+                    <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
+                    Chat
+                  </div>
+                  <div className="flex gap-1">
+                    {(['player', 'spectator'] as const).map((tab) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => setChatTab(tab)}
+                        className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                          chatTab === tab
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-stone-100 dark:bg-zinc-800 text-stone-600 dark:text-zinc-400'
+                        }`}
+                      >
+                        {tab === 'player' ? 'Players' : 'Spectator Room'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="max-h-28 overflow-y-auto thin-scroll space-y-1 bg-stone-50 dark:bg-zinc-950 rounded-lg p-2 border border-stone-100 dark:border-zinc-800 text-xs">
+                  {((chatTab === 'spectator' ? room.spectatorChat : room.chat) || []).length === 0 ? (
+                    <p className="text-stone-400 text-[11px]">
+                      {chatTab === 'spectator'
+                        ? 'Spectator kibitz room (invisible to players).'
+                        : 'Say glhf!'}
+                    </p>
+                  ) : (
+                    ((chatTab === 'spectator' ? room.spectatorChat : room.chat) || []).map((c) => (
+                      <div key={c.id} className="leading-snug">
+                        <span className="font-semibold text-stone-800 dark:text-zinc-200">
+                          {c.author}
+                          {c.isGuest ? ' (Guest)' : ''}:{' '}
+                        </span>
+                        <span className="text-stone-600 dark:text-zinc-400">{c.text}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const clean = chatInput.trim();
+                    if (!clean) return;
+                    sendRoomAction('room:chat', {
+                      text: clean,
+                      channel: myColor === 'spectator' ? 'spectator' : chatTab,
+                    });
+                    setChatInput('');
+                  }}
+                  className="flex gap-1.5"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                </button>
-              </form>
-            </div>
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder={chatTab === 'spectator' ? 'Spectator chat...' : 'Chat with opponent...'}
+                    className="flex-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1.5 rounded-lg bg-stone-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
         )}
       </div>

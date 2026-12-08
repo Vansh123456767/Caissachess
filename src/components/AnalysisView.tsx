@@ -5,6 +5,8 @@ import {
   BoardState,
   ChessVariant,
   DailyQuotaUsage,
+  EngineBackendId,
+  EngineSearchMode,
   GameRecord,
   Move,
   Piece,
@@ -13,7 +15,19 @@ import {
   PlanTier,
   Puzzle,
   UserPreferences,
+  VariationNode,
 } from '../types/chess';
+import { VariationTreePanel } from './VariationTreePanel';
+import {
+  buildRootTreeFromMoves,
+  deleteNodeFromTree,
+  lookupEcoByFen,
+  parseLichessPgnWithMetadata,
+  PEER_BENCHMARKS,
+  promoteVariationInTree,
+  runFairPlayHeuristicAudit,
+  serializeAnnotatedPgn,
+} from '../utils/lichessPgn';
 import { getPlanLimits, normalizeQuotaUsage, PLAN_CATALOG } from '../data/plans';
 import {
   coordToSq,
@@ -24,6 +38,7 @@ import {
   moveToUci,
   parseFen,
   parsePgn,
+  positionKey,
   sanToMove,
   toFen,
   VARIANTS,
@@ -53,7 +68,7 @@ import { ChessPiece } from './ChessPiece';
 import { EvalBar } from './EvalBar';
 import { MaterialStrip } from './MaterialStrip';
 import { computeMaterialSummary } from '../utils/material';
-import { announceMove, soundFX } from '../utils/sound';
+import { announceAnalysisText, announceMove, sanToSpoken, soundFX } from '../utils/sound';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -97,6 +112,7 @@ interface AnalysisViewProps {
     fen?: string;
     moves?: Move[];
     fens?: string[];
+    moveTimesMs?: number[];
     variant: ChessVariant;
   } | null;
   onSaveExtractedPuzzles: (puzzles: Puzzle[]) => void;
@@ -113,6 +129,57 @@ interface AnalysisViewProps {
 type AnalysisSubTab = 'board' | 'editor' | 'explorer' | 'tablebase';
 
 const ENGINE_SETTINGS_STORAGE_KEY = 'caissa_engine_settings_v1';
+const OPENING_SRS_STORAGE_KEY = 'caissa_opening_srs_v1';
+
+interface RepertoireSrsCard {
+  id: string;
+  eco: string;
+  name: string;
+  movesSans: string[];
+  side: PieceColor;
+  easeFactor: number;
+  intervalDays: number;
+  repetitions: number;
+  nextDueAt: number;
+}
+
+function loadRepertoireSrs(): RepertoireSrsCard[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(OPENING_SRS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function applySm2(card: RepertoireSrsCard, quality: 1 | 3 | 4 | 5): RepertoireSrsCard {
+  const dayMs = 86_400_000;
+  let reps = card.repetitions;
+  let interval = card.intervalDays;
+  let ef = card.easeFactor + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02));
+  ef = Math.max(1.3, Math.round(ef * 100) / 100);
+
+  if (quality < 3) {
+    reps = 0;
+    interval = 1;
+  } else {
+    reps += 1;
+    if (reps === 1) interval = quality === 3 ? 1 : quality === 5 ? 4 : 1;
+    else if (reps === 2) interval = quality === 3 ? 3 : quality === 5 ? 8 : 6;
+    else interval = Math.max(1, Math.round(interval * ef));
+  }
+
+  return {
+    ...card,
+    easeFactor: ef,
+    intervalDays: interval,
+    repetitions: reps,
+    nextDueAt: Date.now() + interval * dayMs,
+  };
+}
 
 const MAX_ENGINE_THREADS =
   typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
@@ -125,6 +192,7 @@ interface StoredEngineSettings {
   threads: number;
   progressive: boolean;
   elo: number;
+  searchMode: EngineSearchMode;
 }
 
 function getDefaultEngineSettings(): StoredEngineSettings {
@@ -134,6 +202,7 @@ function getDefaultEngineSettings(): StoredEngineSettings {
     threads: Math.min(4, MAX_ENGINE_THREADS),
     progressive: true,
     elo: 2600,
+    searchMode: 'standard',
   };
 }
 
@@ -153,10 +222,13 @@ function loadEngineSettings(): StoredEngineSettings {
     const raw = window.localStorage.getItem(ENGINE_SETTINGS_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<StoredEngineSettings>;
+    const searchMode: EngineSearchMode =
+      parsed.searchMode === 'grandmaster' ? 'grandmaster' : 'standard';
+    const maxD = searchMode === 'grandmaster' ? 7 : 6;
     return {
       depth:
         typeof parsed.depth === 'number' && Number.isFinite(parsed.depth)
-          ? Math.max(1, Math.min(6, Math.round(parsed.depth)))
+          ? Math.max(1, Math.min(maxD, Math.round(parsed.depth)))
           : defaults.depth,
       multiPv:
         typeof parsed.multiPv === 'number' && Number.isFinite(parsed.multiPv)
@@ -171,6 +243,7 @@ function loadEngineSettings(): StoredEngineSettings {
         typeof parsed.elo === 'number' && Number.isFinite(parsed.elo)
           ? Math.max(600, Math.min(2600, Math.round(parsed.elo / 100) * 100))
           : defaults.elo,
+      searchMode,
     };
   } catch {
     return defaults;
@@ -234,6 +307,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [engineThreads, setEngineThreads] = useState(initialEngineSettings.threads);
   const [progressiveEval, setProgressiveEval] = useState(initialEngineSettings.progressive);
   const [engineElo, setEngineElo] = useState(initialEngineSettings.elo);
+  const [engineSearchMode, setEngineSearchMode] = useState<EngineSearchMode>(initialEngineSettings.searchMode);
   const [showEngineSettings, setShowEngineSettings] = useState(true);
   const [showBestArrow, setShowBestArrow] = useState(true);
   const [showThreat, setShowThreat] = useState(false);
@@ -241,6 +315,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [threatLine, setThreatLine] = useState<EngineLine | null>(null);
   const [engineComputing, setEngineComputing] = useState(false);
   const [boardAnnotations, setBoardAnnotations] = useState<BoardAnnotation>({ arrows: [], squares: [] });
+  const [loadedMoveTimesMs, setLoadedMoveTimesMs] = useState<number[]>(incomingPayload?.moveTimesMs || []);
 
   // Full game review & Learn from mistakes
   const [reviewData, setReviewData] = useState<{
@@ -254,10 +329,35 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [mistakeIndex, setMistakeIndex] = useState(0);
   const [mistakeFeedback, setMistakeFeedback] = useState<string | null>(null);
   const [analysisQuotaError, setAnalysisQuotaError] = useState<string | null>(null);
+  const [engineBackend, setEngineBackend] = useState<EngineBackendId>(prefs.engineBackend || 'built-in');
+  const [engineHashMb, setEngineHashMb] = useState<number>(prefs.engineHashMb || 64);
+  const [cloudEval, setCloudEval] = useState<{ depth: number; knodes: number; evalCp: number; pv: string; submittedBy?: string } | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<string | null>(null);
+  const [peerBracket, setPeerBracket] = useState<'1200' | '1600' | '2000' | '2400'>('1600');
+  const [fairPlayReport, setFairPlayReport] = useState<{
+    whiteAcpl: number;
+    blackAcpl: number;
+    whiteVarianceMs: number | null;
+    blackVarianceMs: number | null;
+    flaggedWhite: boolean;
+    flaggedBlack: boolean;
+    reasons: string[];
+  } | null>(null);
+  const [showTreeView, setShowTreeView] = useState(false);
+  const [variationTree, setVariationTree] = useState<VariationNode>(() =>
+    buildRootTreeFromMoves(incomingPayload?.variant || 'standard', incomingPayload?.fen, incomingPayload?.moves || [])
+  );
+  const [activeTreeNodeId, setActiveTreeNodeId] = useState<string>('root');
+  const [treeSelectedFen, setTreeSelectedFen] = useState<string | null>(null);
+  const [lichessUsername, setLichessUsername] = useState('');
+  const [lichessLoading, setLichessLoading] = useState(false);
+  const [lichessMsg, setLichessMsg] = useState<string | null>(null);
   const [showControlHeatmap, setShowControlHeatmap] = useState(false);
   const [showReplayCard, setShowReplayCard] = useState(false);
   const [replayCardPly, setReplayCardPly] = useState(0);
   const [replayCardPlaying, setReplayCardPlaying] = useState(true);
+  const [recordingVideo, setRecordingVideo] = useState(false);
+  const [videoExportError, setVideoExportError] = useState<string | null>(null);
 
   const liveWorkerRef = useRef<Worker | null>(null);
   const livePoolRef = useRef<Worker[]>([]);
@@ -279,12 +379,13 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
           threads: engineThreads,
           progressive: progressiveEval,
           elo: engineElo,
+          searchMode: engineSearchMode,
         })
       );
     } catch {
       // ignore storage quota errors
     }
-  }, [engineDepth, multiPvCount, engineThreads, progressiveEval, engineElo]);
+  }, [engineDepth, multiPvCount, engineThreads, progressiveEval, engineElo, engineSearchMode]);
 
   const normUsage = useMemo(() => normalizeQuotaUsage(dailyUsage), [dailyUsage]);
   const planLimits = useMemo(() => getPlanLimits(planTier), [planTier]);
@@ -310,6 +411,19 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [repertoireDrill, setRepertoireDrill] = useState(false);
   const [drillSide, setDrillSide] = useState<PieceColor>('w');
   const [drillStatus, setDrillStatus] = useState<string | null>(null);
+  const [repertoireCards, setRepertoireCards] = useState<RepertoireSrsCard[]>(() => loadRepertoireSrs());
+  const [activeSrsCardId, setActiveSrsCardId] = useState<string | null>(null);
+  const [srsStepIdx, setSrsStepIdx] = useState<number>(0);
+  const [srsFeedback, setSrsFeedback] = useState<string | null>(null);
+  const [srsSavedToast, setSrsSavedToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(OPENING_SRS_STORAGE_KEY, JSON.stringify(repertoireCards));
+    } catch {
+      // ignore
+    }
+  }, [repertoireCards]);
 
   // PGN & Archive Modal state
   const [showPgnModal, setShowPgnModal] = useState(false);
@@ -342,6 +456,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     const startFen = incomingPayload.fen || toFen(createInitialState(v));
     setInitialFen(startFen);
     setMoves(incomingPayload.moves || []);
+    setLoadedMoveTimesMs(incomingPayload.moveTimesMs || []);
     setFens(incomingPayload.fens || [startFen]);
     setPly(incomingPayload.moves ? incomingPayload.moves.length : 0);
     setSubVariations({});
@@ -350,6 +465,9 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     setReviewData(null);
     setReviewProgress(null);
     setMistakeDrillActive(false);
+    setTreeSelectedFen(null);
+    setVariationTree(buildRootTreeFromMoves(v, startFen, incomingPayload.moves || []));
+    setActiveTreeNodeId('root');
     setSubTab('board');
   }, [incomingPayload]);
 
@@ -368,17 +486,56 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   }, [showReplayCard, replayCardPlaying, moves.length]);
 
   const currentFen = useMemo(() => {
+    if (showTreeView && treeSelectedFen) return treeSelectedFen;
     if (activeVariation && activeVarBranch) {
       return activeVarBranch.fens[activeVariation.step] || fens[activeVariation.basePly] || initialFen;
     }
     return fens[ply] || initialFen;
-  }, [activeVariation, activeVarBranch, fens, ply, initialFen]);
+  }, [showTreeView, treeSelectedFen, activeVariation, activeVarBranch, fens, ply, initialFen]);
 
   const currentState = useMemo(() => parseFen(currentFen, variant), [currentFen, variant]);
 
   useEffect(() => {
     onActivePositionChange?.({ variant, fen: currentFen });
   }, [variant, currentFen, onActivePositionChange]);
+
+  // Voice-enabled analysis reading on navigation and when toggled on
+  const voiceMountedRef = useRef(false);
+  const prevVoiceFlagRef = useRef(Boolean(prefs.voiceEnabled));
+  useEffect(() => {
+    if (!voiceMountedRef.current) {
+      voiceMountedRef.current = true;
+      prevVoiceFlagRef.current = Boolean(prefs.voiceEnabled);
+      return;
+    }
+
+    const justEnabled = Boolean(prefs.voiceEnabled) && !prevVoiceFlagRef.current;
+    prevVoiceFlagRef.current = Boolean(prefs.voiceEnabled);
+    if (!prefs.voiceEnabled) return;
+
+    const activeMove =
+      activeVariation && activeVarBranch && activeVariation.step > 0
+        ? activeVarBranch.moves[activeVariation.step - 1]
+        : ply > 0
+        ? moves[ply - 1]
+        : null;
+
+    if (justEnabled) {
+      const top = lines[0];
+      const topText = top?.pvSan[0]
+        ? `Best move ${sanToSpoken(top.pvSan[0])}, evaluation ${formatEval(top.evalCp, top.mateIn)}`
+        : activeMove?.san
+        ? `Current move ${sanToSpoken(activeMove.san)}`
+        : 'Voice analysis reading ready';
+      announceAnalysisText(topText, true);
+      return;
+    }
+
+    if (activeMove?.san) {
+      announceAnalysisText(sanToSpoken(activeMove.san), true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ply, activeVariation?.id, activeVariation?.step, prefs.voiceEnabled]);
 
   // Auto-replay timer
   useEffect(() => {
@@ -472,7 +629,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
       return;
     }
 
-    const cacheKey = `${currentFen}|${variant}|${engineDepth}|${multiPvCount}|${showThreat ? 1 : 0}|${engineElo}`;
+    const cacheKey = `${currentFen}|${variant}|${engineDepth}|${multiPvCount}|${showThreat ? 1 : 0}|${engineElo}|${engineSearchMode}`;
     const cached = liveCacheRef.current.get(cacheKey);
     if (cached) {
       setLines(cached.lines);
@@ -500,7 +657,8 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
         engineDepth,
         undefined,
         undefined,
-        engineElo
+        engineElo,
+        engineSearchMode
       );
       const threat = showThreat ? findThreatLine(stateSnapshot, engineDepth) : null;
       if (liveReqIdRef.current !== reqId) return;
@@ -561,6 +719,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
             includeThreat: showThreat,
             progressive: progressiveEval,
             elo: engineElo,
+            searchMode: engineSearchMode,
           });
           return;
         }
@@ -618,6 +777,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
               includeThreat: showThreat,
               progressive: false,
               elo: engineElo,
+              searchMode: engineSearchMode,
             });
           } catch {
             // ignore preview errors; deep pool handles final result
@@ -673,6 +833,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
             progressive: false,
             rootMoveUcis: buckets[idx],
             elo: engineElo,
+            searchMode: engineSearchMode,
           });
         });
       } catch {
@@ -681,9 +842,117 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     }, 35);
 
     return () => window.clearTimeout(timer);
-  }, [currentFen, variant, engineEnabled, engineDepth, multiPvCount, engineThreads, progressiveEval, engineElo, showThreat]);
+  }, [currentFen, variant, engineEnabled, engineDepth, multiPvCount, engineThreads, progressiveEval, engineElo, engineSearchMode, showThreat]);
+
+  const activeSrsCard = useMemo(
+    () => (activeSrsCardId ? repertoireCards.find((c) => c.id === activeSrsCardId) || null : null),
+    [activeSrsCardId, repertoireCards]
+  );
+
+  const dueSrsCards = useMemo(() => {
+    const now = Date.now();
+    return repertoireCards.filter((c) => c.nextDueAt <= now);
+  }, [repertoireCards]);
+
+  const startSrsCardDrill = (card: RepertoireSrsCard) => {
+    const startSt = createInitialState('standard');
+    let st = startSt;
+    const initMoves: Move[] = [];
+    const initFens: string[] = [toFen(startSt)];
+    let idx = 0;
+
+    // If drilling as Black, auto-play White's first repertoire move
+    if (card.side === 'b' && card.movesSans.length > 0) {
+      const mv = sanToMove(st, card.movesSans[0]);
+      if (mv) {
+        const res = makeMove(st, mv);
+        initMoves.push({ ...mv, san: res.san, uci: res.uci });
+        initFens.push(toFen(res.next));
+        st = res.next;
+        idx = 1;
+      }
+    }
+
+    setVariant('standard');
+    setInitialFen(initFens[0]);
+    setMoves(initMoves);
+    setFens(initFens);
+    setPly(initMoves.length);
+    setFlipped(card.side === 'b');
+    setActiveSrsCardId(card.id);
+    setSrsStepIdx(idx);
+    setSrsFeedback(`Recall ${card.eco} ${card.name} as ${card.side === 'w' ? 'White' : 'Black'}.`);
+  };
+
+  const handleSaveLineToRepertoire = () => {
+    if (currentSans.length < 2) {
+      setSrsSavedToast('Play at least 2 moves to save a repertoire line.');
+      window.setTimeout(() => setSrsSavedToast(null), 2200);
+      return;
+    }
+    const sig = `${drillSide}:${currentSans.join(' ')}`;
+    const card: RepertoireSrsCard = {
+      id: `srs-${Date.now()}`,
+      eco: openingDetected.eco || 'A00',
+      name: openingDetected.name || 'Custom Repertoire Line',
+      movesSans: currentSans,
+      side: drillSide,
+      easeFactor: 2.5,
+      intervalDays: 0,
+      repetitions: 0,
+      nextDueAt: Date.now(),
+    };
+    setRepertoireCards((prev) => {
+      const exists = prev.find((c) => `${c.side}:${c.movesSans.join(' ')}` === sig);
+      if (exists) return prev;
+      return [card, ...prev];
+    });
+    setSrsSavedToast(`Saved "${card.eco} ${card.name}" (${currentSans.length} plies) to SM-2 queue!`);
+    window.setTimeout(() => setSrsSavedToast(null), 2400);
+  };
 
   const handleBoardMove = (mv: Move) => {
+    // SM-2 Opening Repertoire Drill verification
+    if (subTab === 'explorer' && activeSrsCard) {
+      const expectedSan = activeSrsCard.movesSans[srsStepIdx];
+      const resTry = makeMove(currentState, mv);
+      if (!expectedSan) return;
+      if (resTry.san === expectedSan) {
+        soundFX.move();
+        let nextMovesList = [...moves, { ...mv, san: resTry.san, uci: resTry.uci }];
+        let nextFensList = [...fens, toFen(resTry.next)];
+        let nextIdx = srsStepIdx + 1;
+        let nextSt = resTry.next;
+
+        // Auto-reply opponent's book move from saved repertoire line if present
+        if (nextIdx < activeSrsCard.movesSans.length) {
+          const oppSan = activeSrsCard.movesSans[nextIdx];
+          const oppMv = sanToMove(nextSt, oppSan);
+          if (oppMv) {
+            const oppRes = makeMove(nextSt, oppMv);
+            nextMovesList = [...nextMovesList, { ...oppMv, san: oppRes.san, uci: oppRes.uci }];
+            nextFensList = [...nextFensList, toFen(oppRes.next)];
+            nextSt = oppRes.next;
+            nextIdx += 1;
+          }
+        }
+        setMoves(nextMovesList);
+        setFens(nextFensList);
+        setPly(nextMovesList.length);
+        setSrsStepIdx(nextIdx);
+        if (nextIdx >= activeSrsCard.movesSans.length) {
+          soundFX.victory();
+          setSrsFeedback(`Line complete! Grade recall difficulty below (Again / Hard / Good / Easy).`);
+        } else {
+          setSrsFeedback(`Correct (${resTry.san})! Find the next move.`);
+        }
+      } else {
+        soundFX.error();
+        setSrsFeedback(`Not quite — ${resTry.san} deviates. Expected ${expectedSan}.`);
+      }
+      return;
+    }
+
     // Mistake drill mode verification
     if (mistakeDrillActive && mistakesList[mistakeIndex]) {
       const target = mistakesList[mistakeIndex];
@@ -1011,7 +1280,11 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     }
     return base;
   }, [moves, ply, activeVariation, activeVarBranch]);
-  const openingDetected = useMemo(() => detectOpeningFromMoves(currentSans), [currentSans]);
+  const openingDetected = useMemo(() => {
+    const byFen = lookupEcoByFen(currentFen);
+    if (byFen) return byFen;
+    return detectOpeningFromMoves(currentSans);
+  }, [currentFen, currentSans]);
 
   const explorerRows = useMemo(() => {
     if (explorerScope === 'global') {
@@ -1224,6 +1497,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
       setInitialFen(norm);
       setFens([norm]);
       setMoves([]);
+      setLoadedMoveTimesMs([]);
       setPly(0);
       setReviewData(null);
       setSubTab('board');
@@ -1235,12 +1509,20 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const handleImportPgnSubmit = () => {
     if (!pgnInput.trim()) return;
     const parsed = parsePgn(pgnInput);
+    const meta = parseLichessPgnWithMetadata(pgnInput);
     const startFen = parsed.initialFen || toFen(createInitialState(parsed.variant));
     setVariant(parsed.variant);
     setInitialFen(startFen);
     setMoves(parsed.moves);
+    setLoadedMoveTimesMs([]);
     setFens(parsed.fens);
     setPly(parsed.moves.length);
+    setVariationTree(meta.root);
+    setTreeSelectedFen(null);
+    setActiveTreeNodeId('root');
+    if (meta.drawings[parsed.moves.length]) {
+      setBoardAnnotations(meta.drawings[parsed.moves.length]);
+    }
     setReviewData(null);
     setShowPgnModal(false);
 
@@ -1263,6 +1545,66 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
         openingEco: op.eco,
         openingName: op.name,
       });
+    }
+  };
+
+  const handleImportLichessAccount = async () => {
+    const clean = lichessUsername.trim();
+    if (!clean) return;
+    setLichessLoading(true);
+    setLichessMsg(null);
+    try {
+      const res = await fetch(`/api/lichess/import/${encodeURIComponent(clean)}`);
+      const data = await res.json();
+      if (!res.ok) {
+        setLichessMsg(data.error || 'Could not import from Lichess.org.');
+      } else {
+        const importedGames = Array.isArray(data.games) ? data.games : [];
+        let firstLoaded = false;
+        for (const lg of importedGames) {
+          if (!lg.moves) continue;
+          const pgnStr = `[Event "Lichess Import"]\n[White "${lg.players?.white?.user?.name || clean}"]\n[Black "${lg.players?.black?.user?.name || 'Opponent'}"]\n[Result "*"]\n\n${lg.moves}`;
+          const parsed = parsePgn(pgnStr);
+          if (parsed.moves.length > 0) {
+            const op = detectOpeningFromMoves(parsed.moves.map((m) => m.san || ''));
+            const rec: GameRecord = {
+              id: `lichess-${lg.id || Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              white: lg.players?.white?.user?.name || clean,
+              black: lg.players?.black?.user?.name || 'Opponent',
+              whiteElo: lg.players?.white?.rating || 1600,
+              blackElo: lg.players?.black?.rating || 1600,
+              variant: 'standard',
+              timeControl: lg.speed || 'blitz',
+              result: lg.winner === 'white' ? '1-0' : lg.winner === 'black' ? '0-1' : '1/2-1/2',
+              reason: lg.status || 'Lichess.org Import',
+              date: new Date().toISOString().slice(0, 10),
+              moves: parsed.moves,
+              fens: parsed.fens,
+              pgn: pgnStr,
+              openingEco: op.eco,
+              openingName: op.name,
+            };
+            onImportGameRecord(rec);
+            if (!firstLoaded) {
+              firstLoaded = true;
+              setVariant('standard');
+              setInitialFen(parsed.fens[0]);
+              setMoves(parsed.moves);
+              setFens(parsed.fens);
+              setPly(parsed.moves.length);
+              setVariationTree(buildRootTreeFromMoves('standard', parsed.fens[0], parsed.moves));
+            }
+          }
+        }
+        const blitzR = data.profile?.perfs?.blitz?.rating;
+        setLichessMsg(
+          `Synced @${data.profile?.username || clean}${blitzR ? ` (Blitz ${blitzR})` : ''} — ${importedGames.length} games imported.`
+        );
+      }
+    } catch {
+      setLichessMsg('Network error reaching Lichess import bridge.');
+    } finally {
+      setLichessLoading(false);
     }
   };
 
@@ -1357,19 +1699,32 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              const pgn = exportPgn({ variant, initialFen, moves });
+              const richRoot =
+                variationTree.children.length > 0
+                  ? variationTree
+                  : buildRootTreeFromMoves(variant, initialFen, moves);
+              const pgn = serializeAnnotatedPgn({
+                white: 'White',
+                black: 'Black',
+                variant,
+                initialFen,
+                root: richRoot,
+                analyzedMoves: reviewData?.analyzed,
+                moveTimesMs: loadedMoveTimesMs,
+                drawings: { [ply]: boardAnnotations },
+              });
               const blob = new Blob([pgn], { type: 'application/x-chess-pgn' });
               const url = URL.createObjectURL(blob);
               const a = document.createElement('a');
               a.href = url;
-              a.download = `caissa-analysis-${Date.now()}.pgn`;
+              a.download = `caissa-annotated-${Date.now()}.pgn`;
               a.click();
               URL.revokeObjectURL(url);
             }}
             className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800 flex items-center gap-1.5"
           >
             <Download className="w-3.5 h-3.5" />
-            Download PGN
+            Download Annotated PGN
           </button>
         </div>
       </div>
@@ -1378,16 +1733,38 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
         <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-              Search Games Archive
+              Search Games Archive &amp; Import Lichess.org Account
             </h3>
-            <input
-              type="text"
-              value={archiveSearch}
-              onChange={(e) => setArchiveSearch(e.target.value)}
-              placeholder="Filter by player, opening, variant..."
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs w-full sm:w-64"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={lichessUsername}
+                onChange={(e) => setLichessUsername(e.target.value)}
+                placeholder="Lichess username..."
+                className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs w-40"
+              />
+              <button
+                type="button"
+                disabled={lichessLoading}
+                onClick={handleImportLichessAccount}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                {lichessLoading ? 'Fetching...' : 'Fetch Lichess'}
+              </button>
+              <input
+                type="text"
+                value={archiveSearch}
+                onChange={(e) => setArchiveSearch(e.target.value)}
+                placeholder="Filter local archive..."
+                className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs w-48"
+              />
+            </div>
           </div>
+          {lichessMsg && (
+            <div className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-1.5 rounded-lg">
+              {lichessMsg}
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-48 overflow-y-auto thin-scroll">
             {filteredArchiveGames.map((g) => (
               <button
@@ -1395,10 +1772,13 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                 type="button"
                 onClick={() => {
                   setVariant(g.variant);
-                  setInitialFen(g.fens[0] || toFen(createInitialState(g.variant)));
+                  const stFen = g.fens[0] || toFen(createInitialState(g.variant));
+                  setInitialFen(stFen);
                   setMoves(g.moves);
+                  setLoadedMoveTimesMs(g.moveTimesMs || []);
                   setFens(g.fens);
                   setPly(g.moves.length);
+                  setVariationTree(buildRootTreeFromMoves(g.variant, stFen, g.moves));
                   setReviewData(null);
                   setShowArchiveDrawer(false);
                   setSubTab('board');
@@ -1661,6 +2041,10 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                 moveMethod={prefs.moveMethod}
                 keyboardCursorEnabled={prefs.keyboardCursor}
                 boardFx={prefs.boardFx !== false}
+                blindfoldMode={prefs.blindfoldMode}
+                board3d={prefs.board3d}
+                castlingStyle={prefs.castlingStyle}
+                screenReaderMode={prefs.screenReaderMode}
                 controlHeatmap={showControlHeatmap ? computeBoardControlHeatmap(currentState) : undefined}
                 hangingSquares={showControlHeatmap ? findHangingSquares(currentState) : undefined}
                 moveBadge={(() => {
@@ -1832,6 +2216,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                     setInitialFen(toFen(st));
                     setFens([toFen(st)]);
                     setMoves([]);
+                    setLoadedMoveTimesMs([]);
                     setSubVariations({});
                     setActiveVariation(null);
                     setAutoReplay(false);
@@ -2073,6 +2458,43 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                           </div>
                         </div>
 
+                        {/* Engine Search Strength Mode */}
+                        <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-stone-200/70 dark:border-zinc-800/70">
+                          <span className="text-xs font-medium text-stone-700 dark:text-zinc-300">
+                            Engine Search Profile
+                          </span>
+                          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-stone-200/70 dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEngineSearchMode('standard');
+                                if (engineDepth > 6) setEngineDepth(6);
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                engineSearchMode === 'standard'
+                                  ? 'bg-white dark:bg-zinc-800 text-stone-900 dark:text-zinc-100 shadow-xs'
+                                  : 'text-stone-600 dark:text-zinc-400'
+                              }`}
+                            >
+                              Standard Worker (Depth ≤6)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEngineSearchMode('grandmaster');
+                                if (engineDepth < 6) setEngineDepth(6);
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                engineSearchMode === 'grandmaster'
+                                  ? 'bg-emerald-600 text-white shadow-xs'
+                                  : 'text-stone-600 dark:text-zinc-400'
+                              }`}
+                            >
+                              Deep Grandmaster (Depth 7 · Q4)
+                            </button>
+                          </div>
+                        </div>
+
                         {/* Depth Limit */}
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between text-xs">
@@ -2090,7 +2512,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                             id="engine-depth-range"
                             type="range"
                             min={1}
-                            max={6}
+                            max={engineSearchMode === 'grandmaster' ? 7 : 6}
                             step={1}
                             value={engineDepth}
                             onChange={(e) => setEngineDepth(Number(e.target.value))}
@@ -2099,7 +2521,9 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                           <div className="flex justify-between text-[10px] font-mono text-stone-400 dark:text-zinc-500">
                             <span>1 (Instant)</span>
                             <span>4</span>
-                            <span>6 (Deep)</span>
+                            <span>
+                              {engineSearchMode === 'grandmaster' ? '7 (Grandmaster)' : '6 (Deep)'}
+                            </span>
                           </div>
                         </div>
 
@@ -2164,6 +2588,107 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                           </div>
                         </div>
                       </div>
+
+                      <div className="grid grid-cols-2 gap-3 pt-1 border-t border-stone-200/80 dark:border-zinc-800/80 text-xs">
+                        <div>
+                          <span className="block font-medium text-stone-700 dark:text-zinc-300 mb-1">Engine Backend</span>
+                          <select
+                            value={engineBackend}
+                            onChange={(e) => setEngineBackend(e.target.value as EngineBackendId)}
+                            className="w-full px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
+                          >
+                            <option value="built-in">Caissa Built-in Worker</option>
+                            <option value="stockfish-wasm">Stockfish WASM Adapter</option>
+                            <option value="fairy-variant">Fairy-Stockfish Variants</option>
+                          </select>
+                        </div>
+                        <div>
+                          <span className="block font-medium text-stone-700 dark:text-zinc-300 mb-1">Hash Table (MB)</span>
+                          <select
+                            value={engineHashMb}
+                            onChange={(e) => setEngineHashMb(Number(e.target.value))}
+                            className="w-full px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-mono text-xs"
+                          >
+                            {[16, 64, 128, 256, 512].map((mb) => (
+                              <option key={mb} value={mb}>
+                                {mb} MB
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-stone-200/80 dark:border-zinc-800/80 text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setCloudStatus('Querying Cloud Eval...');
+                              try {
+                                const res = await fetch(`/api/analysis/cloud-eval?fen=${encodeURIComponent(currentFen)}`);
+                                const data = await res.json();
+                                if (data.found) {
+                                  setCloudEval(data.eval);
+                                  setCloudStatus(`Cloud cache hit · Depth ${data.eval.depth}`);
+                                } else {
+                                  setCloudEval(null);
+                                  setCloudStatus('Not cached yet — contribute local line!');
+                                }
+                              } catch {
+                                setCloudStatus('Cloud lookup unavailable.');
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded border border-emerald-600 text-emerald-700 dark:text-emerald-300 font-medium"
+                          >
+                            Check Cloud Eval
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!lines[0]}
+                            onClick={async () => {
+                              if (!lines[0]) return;
+                              try {
+                                const res = await fetch('/api/analysis/cloud-eval', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({
+                                    fen: currentFen,
+                                    variant,
+                                    depth: engineDepth,
+                                    evalCp: lines[0].evalCp,
+                                    mate: lines[0].mateIn ?? null,
+                                    pv: lines[0].pvSan.join(' '),
+                                    submittedBy: prefs.username,
+                                  }),
+                                });
+                                const data = await res.json();
+                                if (res.ok && data.eval) {
+                                  setCloudEval(data.eval);
+                                  setCloudStatus(`Published Depth ${data.eval.depth} to shared Cloud cache!`);
+                                }
+                              } catch {
+                                setCloudStatus('Could not publish.');
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded border border-stone-200 dark:border-zinc-700 text-stone-700 dark:text-zinc-300 font-medium disabled:opacity-40"
+                          >
+                            Share Eval
+                          </button>
+                        </div>
+                        {cloudStatus && (
+                          <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                            {cloudStatus}
+                          </span>
+                        )}
+                      </div>
+                      {cloudEval && (
+                        <div className="px-2.5 py-1.5 rounded bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-[11px] font-mono flex items-center justify-between gap-2">
+                          <span>
+                            Cloud D{cloudEval.depth} · {(cloudEval.evalCp / 100 >= 0 ? '+' : '') + (cloudEval.evalCp / 100).toFixed(2)} · {cloudEval.pv}
+                          </span>
+                          <span className="text-stone-500">by {cloudEval.submittedBy || 'community'}</span>
+                        </div>
+                      )}
 
                       <label className="flex items-center justify-between gap-2 pt-1 border-t border-stone-200/80 dark:border-zinc-800/80 cursor-pointer">
                         <span className="flex items-center gap-1.5 text-xs text-stone-600 dark:text-zinc-400">
@@ -2488,7 +3013,209 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                                     .join(' ')
                             }
                           />
+                          {/* Threefold Repetition & 50-move rule markers */}
+                          {(() => {
+                            const keyCounts = new Map<string, number>();
+                            return fens.slice(1, reviewData.analyzed.length + 1).map((fStr, idx) => {
+                              const st = parseFen(fStr, variant);
+                              const k = positionKey(st);
+                              const nextCount = (keyCounts.get(k) || 0) + 1;
+                              keyCounts.set(k, nextCount);
+                              if (nextCount >= 3 || st.halfmoveClock >= 100) {
+                                return (
+                                  <circle
+                                    key={`rep-${idx}`}
+                                    cx={idx * 10 + 5}
+                                    cy={50}
+                                    r={2.5}
+                                    fill="#f59e0b"
+                                  >
+                                    <title>
+                                      {st.halfmoveClock >= 100
+                                        ? `Move ${Math.floor(idx / 2) + 1}: 50-Move Draw Rule`
+                                        : `Move ${Math.floor(idx / 2) + 1}: Threefold Repetition`}
+                                    </title>
+                                  </circle>
+                                );
+                              }
+                              return null;
+                            });
+                          })()}
                         </svg>
+                      </div>
+
+                      {/* Peer Bracket Benchmark & Fair-Play Audit */}
+                      <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-stone-800 dark:text-zinc-200">
+                            Peer Benchmark Comparison
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {(['1200', '1600', '2000', '2400'] as const).map((tier) => (
+                              <button
+                                key={tier}
+                                type="button"
+                                onClick={() => setPeerBracket(tier)}
+                                className={`px-2 py-0.5 rounded font-mono text-[11px] border ${
+                                  peerBracket === tier
+                                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                                    : 'border-stone-200 dark:border-zinc-700'
+                                }`}
+                              >
+                                {tier}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 font-mono text-[11px] text-stone-600 dark:text-zinc-400">
+                          <div>Tier Avg ACPL: <strong className="text-stone-900 dark:text-zinc-100">{PEER_BENCHMARKS[peerBracket].avgAcpl}</strong></div>
+                          <div>Tier Accuracy: <strong className="text-stone-900 dark:text-zinc-100">{PEER_BENCHMARKS[peerBracket].accuracyPct}%</strong></div>
+                          <div>Blunder Rate: <strong className="text-stone-900 dark:text-zinc-100">{PEER_BENCHMARKS[peerBracket].blunderRatePct}%</strong></div>
+                        </div>
+                        <div className="flex items-center justify-between pt-1.5 border-t border-stone-200/70 dark:border-zinc-800">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const local = runFairPlayHeuristicAudit(reviewData.analyzed, loadedMoveTimesMs);
+                              setFairPlayReport(local);
+                              try {
+                                await fetch('/api/fair-play/analyze', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({
+                                    whiteAcpl: local.whiteAcpl,
+                                    blackAcpl: local.blackAcpl,
+                                    whiteVarianceMs: local.whiteVarianceMs,
+                                    blackVarianceMs: local.blackVarianceMs,
+                                  }),
+                                });
+                              } catch {
+                                // ignore offline
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-semibold text-[11px] hover:border-emerald-600"
+                          >
+                            Run Fair-Play / Cheat Check
+                          </button>
+                          {fairPlayReport && (
+                            <span className={`font-mono text-[11px] ${fairPlayReport.flaggedWhite || fairPlayReport.flaggedBlack ? 'text-red-500 font-semibold' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                              {fairPlayReport.flaggedWhite || fairPlayReport.flaggedBlack
+                                ? `Flagged: ${fairPlayReport.reasons.join(' · ')}`
+                                : `Clean · W ${fairPlayReport.whiteAcpl} / B ${fairPlayReport.blackAcpl} ACPL`}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Move-by-Move Time Usage Analysis */}
+                      <div className="space-y-2 pt-2 border-t border-stone-200/80 dark:border-zinc-800/80">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-stone-700 dark:text-zinc-300">
+                            Move-by-Move Think Time
+                          </span>
+                          {loadedMoveTimesMs.length > 0 && (
+                            <span className="font-mono tabular-nums text-stone-500 dark:text-zinc-400">
+                              {(() => {
+                                const wTimes = loadedMoveTimesMs.filter((_, i) => i % 2 === 0);
+                                const bTimes = loadedMoveTimesMs.filter((_, i) => i % 2 === 1);
+                                const avgW = wTimes.length
+                                  ? (wTimes.reduce((a, b) => a + b, 0) / wTimes.length / 1000).toFixed(1)
+                                  : '—';
+                                const avgB = bTimes.length
+                                  ? (bTimes.reduce((a, b) => a + b, 0) / bTimes.length / 1000).toFixed(1)
+                                  : '—';
+                                return `W avg ${avgW}s · B avg ${avgB}s`;
+                              })()}
+                            </span>
+                          )}
+                        </div>
+                        {loadedMoveTimesMs.length === 0 ? (
+                          <div className="text-[11px] text-stone-500 dark:text-zinc-400">
+                            No per-move clock timings recorded for this game. Live and AI games log move think times automatically.
+                          </div>
+                        ) : (
+                          (() => {
+                            const sliced = loadedMoveTimesMs.slice(0, reviewData.analyzed.length);
+                            const maxSec = Math.max(5, ...sliced.map((ms) => ms / 1000));
+                            const rushedErrors = reviewData.analyzed.filter((m, i) => {
+                              const t = sliced[i];
+                              return (
+                                typeof t === 'number' &&
+                                i >= 4 &&
+                                t > 0 &&
+                                t < 1500 &&
+                                (m.classification === 'Inaccuracy' ||
+                                  m.classification === 'Mistake' ||
+                                  m.classification === 'Blunder')
+                              );
+                            });
+                            return (
+                              <div className="space-y-1.5">
+                                <div className="h-16 w-full bg-zinc-950 rounded-lg border border-stone-200 dark:border-zinc-800 p-1 cursor-pointer">
+                                  <svg
+                                    viewBox={`0 0 ${Math.max(1, sliced.length) * 10} 60`}
+                                    className="w-full h-full"
+                                    preserveAspectRatio="none"
+                                  >
+                                    {sliced.map((ms, i) => {
+                                      const sec = ms / 1000;
+                                      const barH = Math.max(3, Math.min(54, (sec / maxSec) * 54));
+                                      const rev = reviewData.analyzed[i];
+                                      const isErr =
+                                        rev &&
+                                        (rev.classification === 'Mistake' || rev.classification === 'Blunder');
+                                      const isActive = ply === i + 1;
+                                      const fill = isActive
+                                        ? '#fbbf24'
+                                        : isErr
+                                        ? '#ef4444'
+                                        : i % 2 === 0
+                                        ? '#e7e5e4'
+                                        : '#71717a';
+                                      return (
+                                        <rect
+                                          key={i}
+                                          x={i * 10 + 1}
+                                          y={58 - barH}
+                                          width={8}
+                                          height={barH}
+                                          rx={1}
+                                          fill={fill}
+                                          onClick={() => {
+                                            setActiveVariation(null);
+                                            setPly(i + 1);
+                                          }}
+                                        >
+                                          <title>{`${Math.floor(i / 2) + 1}${i % 2 === 0 ? '.' : '...'} ${
+                                            rev?.san || ''
+                                          }: ${sec.toFixed(1)}s`}</title>
+                                        </rect>
+                                      );
+                                    })}
+                                  </svg>
+                                </div>
+                                {rushedErrors.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                                    <span>Time-trouble / rushed errors (&lt;1.5s):</span>
+                                    {rushedErrors.slice(0, 4).map((rm) => (
+                                      <button
+                                        key={rm.ply}
+                                        type="button"
+                                        onClick={() => {
+                                          setActiveVariation(null);
+                                          setPly(rm.ply);
+                                        }}
+                                        className="font-mono underline hover:text-emerald-500"
+                                      >
+                                        {Math.ceil(rm.ply / 2)}.{rm.san}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()
+                        )}
                       </div>
 
                       {/* Interactive Game Story Card */}
@@ -2572,7 +3299,62 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                     </div>
                   )}
 
-                  {/* Move List with Classifications & Branching Variations */}
+                  {/* Move List Header: Switch between Classic List & Full Recursive Variation Tree */}
+                  <div className="flex items-center justify-between text-xs pt-1">
+                    <span className="font-semibold text-stone-700 dark:text-zinc-300">
+                      {showTreeView ? 'Variation Tree & Informant NAGs' : 'Moves & Analysis'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!showTreeView && variationTree.children.length === 0 && moves.length > 0) {
+                          setVariationTree(buildRootTreeFromMoves(variant, initialFen, moves));
+                        }
+                        setShowTreeView((v) => !v);
+                      }}
+                      className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 text-[11px] font-medium hover:bg-stone-100 dark:hover:bg-zinc-800 flex items-center gap-1"
+                    >
+                      <GitBranch className="w-3 h-3" />
+                      {showTreeView ? 'Classic List' : 'Tree & NAGs'}
+                    </button>
+                  </div>
+
+                  {showTreeView ? (
+                    <VariationTreePanel
+                      root={
+                        variationTree.children.length > 0
+                          ? variationTree
+                          : buildRootTreeFromMoves(variant, initialFen, moves)
+                      }
+                      activeNodeId={activeTreeNodeId}
+                      onSelectNode={(node) => {
+                        setActiveTreeNodeId(node.id);
+                        setTreeSelectedFen(node.fen);
+                      }}
+                      onPromoteNode={(nodeId) => {
+                        setVariationTree((prev) => promoteVariationInTree(prev, nodeId));
+                      }}
+                      onDeleteNode={(nodeId) => {
+                        setVariationTree((prev) => deleteNodeFromTree(prev, nodeId));
+                      }}
+                      onSetNag={(nodeId, nag) => {
+                        const patchNag = (cur: VariationNode): VariationNode => ({
+                          ...cur,
+                          nag: cur.id === nodeId ? nag : cur.nag,
+                          children: cur.children.map(patchNag),
+                        });
+                        setVariationTree((prev) => patchNag(prev));
+                      }}
+                      onSetComment={(nodeId, comment) => {
+                        const patchComment = (cur: VariationNode): VariationNode => ({
+                          ...cur,
+                          comment: cur.id === nodeId ? comment : cur.comment,
+                          children: cur.children.map(patchComment),
+                        });
+                        setVariationTree((prev) => patchComment(prev));
+                      }}
+                    />
+                  ) : (
                   <div className="max-h-56 overflow-y-auto thin-scroll border border-stone-100 dark:border-zinc-800 rounded-lg p-2 bg-stone-50 dark:bg-zinc-950 font-mono text-xs space-y-1">
                     {moves.length === 0 ? (
                       <p className="text-stone-400 dark:text-zinc-500 text-center py-4 font-sans">
@@ -2698,6 +3480,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       })
                     )}
                   </div>
+                  )}
                 </div>
               </>
             )}
@@ -2797,11 +3580,19 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300">
                   <span>{openingDetected.eco} · {openingDetected.name}</span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSaveLineToRepertoire}
+                      className="px-2.5 py-1 rounded border border-stone-200 dark:border-zinc-700 hover:bg-stone-50 dark:hover:bg-zinc-800 text-xs font-semibold"
+                    >
+                      Save Line to Repertoire
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
                         const next = !repertoireDrill;
+                        setActiveSrsCardId(null);
                         setRepertoireDrill(next);
                         setDrillStatus(
                           next
@@ -2847,11 +3638,149 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   </div>
                 </div>
 
+                {srsSavedToast && (
+                  <div className="px-3 py-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-200">
+                    {srsSavedToast}
+                  </div>
+                )}
+
                 {drillStatus && (
                   <div className="px-3 py-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-200">
                     {drillStatus}
                   </div>
                 )}
+
+                {/* Spaced-Repetition Opening Repertoire (SM-2) */}
+                <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-semibold text-stone-900 dark:text-zinc-100">
+                        Spaced-Repetition Repertoire (SM-2)
+                      </span>
+                      <span className="ml-2 font-mono tabular-nums text-[11px] text-emerald-700 dark:text-emerald-400">
+                        {dueSrsCards.length} due · {repertoireCards.length} saved
+                      </span>
+                    </div>
+                    {activeSrsCard ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSrsCardId(null);
+                          setSrsFeedback(null);
+                        }}
+                        className="px-2 py-1 rounded border border-stone-300 dark:border-zinc-700 text-[11px] font-medium"
+                      >
+                        Exit SM-2 Review
+                      </button>
+                    ) : (
+                      dueSrsCards.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => startSrsCardDrill(dueSrsCards[0])}
+                          className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
+                        >
+                          Start SM-2 Review ({dueSrsCards.length})
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  {activeSrsCard && (
+                    <div className="p-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-emerald-300 dark:border-emerald-800 space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-stone-900 dark:text-zinc-100">
+                          {activeSrsCard.eco} {activeSrsCard.name} ({activeSrsCard.side === 'w' ? 'White' : 'Black'})
+                        </span>
+                        <span className="font-mono text-[11px] text-stone-500">
+                          Ply {srsStepIdx}/{activeSrsCard.movesSans.length}
+                        </span>
+                      </div>
+                      {srsFeedback && (
+                        <div className="text-[11px] text-emerald-700 dark:text-emerald-300">{srsFeedback}</div>
+                      )}
+                      <div className="grid grid-cols-4 gap-1.5 pt-1">
+                        {(
+                          [
+                            [1, 'Again', '1d'],
+                            [3, 'Hard', `${Math.max(1, Math.round((activeSrsCard.intervalDays || 1) * 1.1))}d`],
+                            [4, 'Good', `${Math.max(1, activeSrsCard.repetitions === 0 ? 1 : activeSrsCard.repetitions === 1 ? 6 : Math.round(activeSrsCard.intervalDays * activeSrsCard.easeFactor))}d`],
+                            [5, 'Easy', `${Math.max(4, Math.round((activeSrsCard.intervalDays || 2) * activeSrsCard.easeFactor * 1.2))}d`],
+                          ] as const
+                        ).map(([q, label, est]) => (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => {
+                              const updated = applySm2(activeSrsCard, q);
+                              setRepertoireCards((prev) =>
+                                prev.map((c) => (c.id === updated.id ? updated : c))
+                              );
+                              const remaining = repertoireCards.filter(
+                                (c) => c.id !== updated.id && c.nextDueAt <= Date.now()
+                              );
+                              if (remaining.length > 0) {
+                                startSrsCardDrill(remaining[0]);
+                              } else {
+                                setActiveSrsCardId(null);
+                                setSrsFeedback(null);
+                                setSrsSavedToast(
+                                  `Scheduled "${updated.name}" for review in ${updated.intervalDays}d.`
+                                );
+                                window.setTimeout(() => setSrsSavedToast(null), 2400);
+                              }
+                            }}
+                            className="py-1 px-1.5 rounded border border-stone-200 dark:border-zinc-700 hover:border-emerald-600 text-center"
+                          >
+                            <div className="font-semibold text-[11px] text-stone-900 dark:text-zinc-100">
+                              {label}
+                            </div>
+                            <div className="font-mono text-[10px] text-stone-500">{est}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {!activeSrsCard && repertoireCards.length > 0 && (
+                    <div className="space-y-1 max-h-28 overflow-y-auto thin-scroll">
+                      {repertoireCards.map((card) => {
+                        const isDue = card.nextDueAt <= Date.now();
+                        const daysUntil = Math.max(1, Math.ceil((card.nextDueAt - Date.now()) / 86_400_000));
+                        return (
+                          <div
+                            key={card.id}
+                            className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white dark:bg-zinc-900 border border-stone-100 dark:border-zinc-800 text-[11px]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => startSrsCardDrill(card)}
+                              className="text-left flex-1 min-w-0 truncate hover:text-emerald-600"
+                            >
+                              <span className="font-mono text-emerald-600 dark:text-emerald-400 mr-1">
+                                {card.eco}
+                              </span>
+                              <span className="font-medium">{card.name}</span>
+                              <span className="text-stone-400 ml-1">({card.side.toUpperCase()})</span>
+                            </button>
+                            <span className="font-mono text-[10px] text-stone-500 shrink-0">
+                              {isDue ? 'Due now' : `In ${daysUntil}d`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRepertoireCards((prev) => prev.filter((c) => c.id !== card.id))
+                              }
+                              className="text-stone-400 hover:text-red-500 shrink-0"
+                              title="Remove saved line"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 <div className="space-y-2">
                   {explorerRows.length === 0 ? (
@@ -2936,6 +3865,40 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                     ))}
                   </div>
                 </div>
+
+                {/* Top & Recent Games matching current line */}
+                {games.length > 0 && (
+                  <div className="pt-3 border-t border-stone-100 dark:border-zinc-800 space-y-2">
+                    <span className="text-xs font-semibold text-stone-700 dark:text-zinc-300">
+                      Top &amp; Recent Matching Games
+                    </span>
+                    <div className="max-h-32 overflow-y-auto thin-scroll space-y-1">
+                      {games.slice(0, 6).map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          onClick={() => {
+                            setVariant(g.variant);
+                            const stFen = g.fens[0] || toFen(createInitialState(g.variant));
+                            setInitialFen(stFen);
+                            setMoves(g.moves);
+                            setFens(g.fens);
+                            setPly(g.moves.length);
+                            setSubTab('board');
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg border border-stone-100 dark:border-zinc-800 hover:border-emerald-500 flex items-center justify-between text-xs"
+                        >
+                          <span className="truncate font-medium text-stone-800 dark:text-zinc-200">
+                            {g.white} ({g.whiteElo}) vs {g.black} ({g.blackElo})
+                          </span>
+                          <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0 ml-2">
+                            {g.result}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Repertoire Leak Detector */}
                 <div className="pt-3 border-t border-stone-100 dark:border-zinc-800 space-y-2">
@@ -3221,7 +4184,13 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-2">
+            {videoExportError && (
+              <div className="p-2 rounded-lg bg-red-950/60 border border-red-800 text-[11px] text-red-200">
+                {videoExportError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setReplayCardPlaying((p) => !p)}
@@ -3229,6 +4198,146 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
               >
                 {replayCardPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                 {replayCardPlaying ? 'Pause' : 'Play'}
+              </button>
+              <button
+                type="button"
+                disabled={recordingVideo}
+                onClick={async () => {
+                  setVideoExportError(null);
+                  if (
+                    typeof MediaRecorder === 'undefined' ||
+                    typeof HTMLCanvasElement.prototype.captureStream !== 'function'
+                  ) {
+                    setVideoExportError('Video clip export requires a Chromium/Firefox browser with MediaRecorder.');
+                    return;
+                  }
+                  const mime =
+                    MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+                      ? 'video/webm;codecs=vp9'
+                      : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+                      ? 'video/webm;codecs=vp8'
+                      : 'video/webm';
+                  setRecordingVideo(true);
+                  try {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 560;
+                    canvas.height = 640;
+                    const ctx = canvas.getContext('2d');
+                    if (!ctx) throw new Error('Canvas unavailable');
+
+                    const stream = canvas.captureStream(30);
+                    const chunks: BlobPart[] = [];
+                    const recorder = new MediaRecorder(stream, {
+                      mimeType: mime,
+                      videoBitsPerSecond: 2_500_000,
+                    });
+                    recorder.ondataavailable = (ev) => {
+                      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+                    };
+
+                    const pieceGlyphs: Record<string, string> = {
+                      w_k: '♔', w_q: '♕', w_r: '♖', w_b: '♗', w_n: '♘', w_p: '♙',
+                      b_k: '♚', b_q: '♛', b_r: '♜', b_b: '♝', b_n: '♞', b_p: '♟',
+                    };
+
+                    const drawFrame = (frameIdx: number) => {
+                      ctx.fillStyle = '#09090b';
+                      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                      ctx.fillStyle = '#34d399';
+                      ctx.font = 'bold 13px sans-serif';
+                      ctx.fillText('CAISSA CHESS · ANIMATED REPLAY', 24, 30);
+                      ctx.fillStyle = '#f4f4f5';
+                      ctx.font = 'bold 17px sans-serif';
+                      ctx.fillText(`${openingDetected.eco} · ${openingDetected.name}`.slice(0, 44), 24, 54);
+
+                      const boardX = 24;
+                      const boardY = 72;
+                      const sqSize = 64;
+                      const fenStr = fens[Math.min(frameIdx, fens.length - 1)] || initialFen;
+                      const st = parseFen(fenStr, variant);
+                      const lastMv = frameIdx > 0 ? moves[frameIdx - 1] : null;
+
+                      for (let r = 0; r < 8; r++) {
+                        for (let c = 0; c < 8; c++) {
+                          const isLight = (r + c) % 2 === 0;
+                          ctx.fillStyle = isLight ? boardThemePalette.light : boardThemePalette.dark;
+                          ctx.fillRect(boardX + c * sqSize, boardY + r * sqSize, sqSize, sqSize);
+                          if (
+                            lastMv &&
+                            ((lastMv.from && lastMv.from[0] === r && lastMv.from[1] === c) ||
+                              (lastMv.to[0] === r && lastMv.to[1] === c))
+                          ) {
+                            ctx.fillStyle = 'rgba(251, 191, 36, 0.36)';
+                            ctx.fillRect(boardX + c * sqSize, boardY + r * sqSize, sqSize, sqSize);
+                          }
+                          const piece = st.board[r][c];
+                          if (piece) {
+                            const glyph = pieceGlyphs[`${piece.color}_${piece.type}`] || '';
+                            ctx.font = '44px serif';
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'middle';
+                            const cx = boardX + c * sqSize + sqSize / 2;
+                            const cy = boardY + r * sqSize + sqSize / 2 + 2;
+                            ctx.fillStyle = piece.color === 'w' ? '#ffffff' : '#18181b';
+                            ctx.strokeStyle = piece.color === 'w' ? '#18181b' : '#f4f4f5';
+                            ctx.lineWidth = 1.5;
+                            ctx.fillText(glyph, cx, cy);
+                            ctx.strokeText(glyph, cx, cy);
+                          }
+                        }
+                      }
+
+                      ctx.textAlign = 'left';
+                      ctx.textBaseline = 'alphabetic';
+                      ctx.fillStyle = '#a1a1aa';
+                      ctx.font = '14px monospace';
+                      const moveSan = frameIdx > 0 && moves[frameIdx - 1]?.san ? moves[frameIdx - 1].san : 'Start';
+                      ctx.fillText(
+                        `Ply ${frameIdx}/${moves.length} · ${moveSan}`,
+                        24,
+                        612
+                      );
+                      if (reviewData) {
+                        ctx.fillStyle = '#34d399';
+                        ctx.textAlign = 'right';
+                        ctx.fillText(
+                          `W ${reviewData.accuracy.w}% · B ${reviewData.accuracy.b}%`,
+                          536,
+                          612
+                        );
+                        ctx.textAlign = 'left';
+                      }
+                    };
+
+                    const donePromise = new Promise<Blob>((resolve) => {
+                      recorder.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
+                    });
+                    recorder.start();
+                    const totalFrames = Math.min(fens.length, 160);
+                    for (let idx = 0; idx < totalFrames; idx++) {
+                      drawFrame(idx);
+                      await new Promise((r) => window.setTimeout(r, 420));
+                    }
+                    await new Promise((r) => window.setTimeout(r, 850));
+                    recorder.stop();
+                    const videoBlob = await donePromise;
+                    const url = URL.createObjectURL(videoBlob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `caissa-replay-${Date.now()}.webm`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  } catch {
+                    setVideoExportError('Could not encode WebM clip in this browser.');
+                  } finally {
+                    setRecordingVideo(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg border border-emerald-500/60 bg-emerald-950/60 hover:bg-emerald-900/60 disabled:opacity-50 text-emerald-300 text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Film className="w-3.5 h-3.5" />
+                {recordingVideo ? 'Recording...' : 'Video (.webm)'}
               </button>
               <button
                 type="button"
@@ -3246,7 +4355,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                     reviewData ? `W ${reviewData.accuracy.w}% · B ${reviewData.accuracy.b}%` : `${moves.length} plies`
                   );
                   const safeFensJson = JSON.stringify(fens).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
-                  const payload = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Caissa Replay Card - ${safeName}</title><style>body{margin:0;background:#09090b;color:#f4f4f5;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh}.card{background:#18181b;border:1px solid #3f3f46;border-radius:16px;padding:24px;max-width:420px;width:92%}.title{color:#34d399;font-size:12px;font-weight:700;text-transform:uppercase}.h1{font-size:18px;font-weight:700;margin:4px 0 12px}.board{display:grid;grid-template-columns:repeat(8,1fr);border:2px solid #52525b;aspect-ratio:1;margin:12px 0}.sq{display:flex;align-items:center;justify-content:center;font-size:22px}.l{background:#eeeed2;color:#111}.d{background:#769656;color:#111}.meta{display:flex;justify-content:space-between;font-family:monospace;font-size:12px;color:#a1a1aa}</style></head><body><div class="card"><div class="title">Caissa Chess Animated Replay Card</div><div class="h1">${safeEco} · ${safeName}</div><div id="b" class="board"></div><div class="meta"><span id="m">Move 0</span><span>${safeMeta}</span></div></div><script>const fens=${safeFensJson};const map={P:'♙',N:'♘',B:'♗',R:'♖',Q:'♕',K:'♔',p:'♟',n:'♞',b:'♝',r:'♜',q:'♛',k:'♚'};let i=0;function draw(){const p=fens[i].split(' ')[0].split('/');const el=document.getElementById('b');el.innerHTML='';for(let r=0;r<8;r++){let c=0;for(const ch of p[r]){if(/\\d/.test(ch)){for(let k=0;k<+ch;k++){const d=document.createElement('div');d.className='sq '+((r+c)%2===0?'l':'d');el.appendChild(d);c++;}}else{const d=document.createElement('div');d.className='sq '+((r+c)%2===0?'l':'d');d.textContent=map[ch]||'';el.appendChild(d);c++;}}}document.getElementById('m').textContent='Ply '+i+' / '+(fens.length-1);}draw();setInterval(()=>{i=(i+1)%fens.length;draw();},700);</script></body></html>`;
+                  const payload = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Caissa Replay Card - ${safeName}</title><style>body{margin:0;background:#09090b;color:#f4f4f5;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh}.card{background:#18181b;border:1px solid #3f3f46;border-radius:16px;padding:24px;max-width:420px;width:92%}.title{color:#34d399;font-size:12px;font-weight:700;text-transform:uppercase}.h1{font-size:18px;font-weight:700;margin:4px 0 12px}.board{display:grid;grid-template-columns:repeat(8,1fr);border:2px solid #52525b;aspect-ratio:1;margin:12px 0}.sq{display:flex;align-items:center;justify-content:center;font-size:22px}.l{background:#eeeed2;color:#111}.d{background:#769656;color:#111}.meta{display:flex;justify-content:space-between;font-family:monospace;font-size:12px;color:#a1a1aa}</style></head><body><div class="card"><div class="title">Caissa Chess Animated Replay Card</div><div class="h1">${safeEco} · ${safeName}</div><div id="b" class="board"></div><div class="meta"><span id="m">Move 0</span><span>${safeMeta}</span></div></div><script>const fens=${safeFensJson};const map={P:'♙',N:'♘',B:'♗',R:'♖',Q:'♕',K:'♔',p:'♟',n:'♞',b:'♝',r:'♜',q:'♛',k:'♚'};let i=0;function draw(){const p=fens[i].split(' ')[0].split('/');const el=document.getElementById('b');el.replaceChildren();for(let r=0;r<8;r++){let c=0;for(const ch of p[r]){if(/\\d/.test(ch)){for(let k=0;k<+ch;k++){const d=document.createElement('div');d.className='sq '+((r+c)%2===0?'l':'d');el.appendChild(d);c++;}}else{const d=document.createElement('div');d.className='sq '+((r+c)%2===0?'l':'d');d.textContent=map[ch]||'';el.appendChild(d);c++;}}}document.getElementById('m').textContent='Ply '+i+' / '+(fens.length-1);}draw();setInterval(()=>{i=(i+1)%fens.length;draw();},700);</script></body></html>`;
                   const blob = new Blob([payload], { type: 'text/html' });
                   const url = URL.createObjectURL(blob);
                   const a = document.createElement('a');
@@ -3258,7 +4367,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                 className="flex-1 py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" />
-                Download Animated Card (.html)
+                Card (.html)
               </button>
             </div>
           </div>

@@ -12,9 +12,12 @@ import {
   PieceColor,
   PieceType,
   RatingCategory,
+  TenthsDisplayPolicy,
   UserPreferences,
   UserRatings,
 } from '../types/chess';
+import { classifyRatingCategory } from '../utils/glicko2';
+import { exportGamesBulkNdjson, exportGamesBulkPgn } from '../utils/lichessPgn';
 import {
   coordToSq,
   createInitialState,
@@ -98,7 +101,13 @@ interface PlayViewProps {
   onGameCompleted: (record: GameRecord, meta?: { isWild?: boolean; bossId?: string }) => void;
   onArcadeReward?: (xp: number, coins: number, label: string) => void;
   onApplyRatingDelta?: (category: RatingCategory, delta: number) => void;
-  onSendToAnalysis: (pgnOrFen: { fen?: string; moves?: Move[]; fens?: string[]; variant: ChessVariant }) => void;
+  onSendToAnalysis: (pgnOrFen: {
+    fen?: string;
+    moves?: Move[];
+    fens?: string[];
+    moveTimesMs?: number[];
+    variant: ChessVariant;
+  }) => void;
 }
 
 type PlaySubTab = 'quick' | 'live' | 'variants' | 'boss' | 'arcade' | 'correspondence' | 'simul' | 'clock';
@@ -145,6 +154,8 @@ interface TimeControlOption {
 }
 
 const TIME_CONTROLS: TimeControlOption[] = [
+  { id: '0.25+0', label: '¼+0', category: 'UltraBullet', baseSeconds: 15, increment: 0 },
+  { id: '0.5+0', label: '½+0', category: 'UltraBullet', baseSeconds: 30, increment: 0 },
   { id: '1+0', label: '1+0', category: 'Bullet', baseSeconds: 60, increment: 0 },
   { id: '2+1', label: '2+1', category: 'Bullet', baseSeconds: 120, increment: 1 },
   { id: '3+0', label: '3+0', category: 'Blitz', baseSeconds: 180, increment: 0 },
@@ -155,8 +166,17 @@ const TIME_CONTROLS: TimeControlOption[] = [
   { id: 'unlimited', label: '∞', category: 'Casual', baseSeconds: 0, increment: 0 },
 ];
 
-function formatClock(sec: number): string {
-  if (sec <= 0) return '0:00';
+function formatClock(sec: number, tenthsPolicy: TenthsDisplayPolicy = 'under10'): string {
+  if (sec <= 0) return tenthsPolicy === 'always' || tenthsPolicy === 'under10' ? '0:00.0' : '0:00';
+  const showTenths =
+    tenthsPolicy === 'always' || (tenthsPolicy === 'under10' && sec < 10);
+  if (showTenths) {
+    const whole = Math.floor(sec);
+    const m = Math.floor(whole / 60);
+    const s = whole % 60;
+    const tenths = Math.floor((sec - whole) * 10 + 1e-6);
+    return `${m}:${s.toString().padStart(2, '0')}.${tenths}`;
+  }
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${s.toString().padStart(2, '0')}`;
@@ -244,7 +264,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [premoveQueue, setPremoveQueue] = useState<QueuedPremove[]>([]);
   const [moveInput, setMoveInput] = useState<string>('');
   const [moveInputError, setMoveInputError] = useState<string | null>(null);
-  const [chatDisabled, setChatDisabled] = useState<boolean>(false);
+  const moveInputRef = useRef<HTMLInputElement | null>(null);
+  const [chatDisabled, setChatDisabled] = useState<boolean>(!!prefs.kidMode);
   const [chatInput, setChatInput] = useState<string>('');
   const [chatMessages, setChatMessages] = useState<{ id: string; sender: string; text: string }[]>([]);
   const [boardState, setBoardState] = useState<BoardState>(() =>
@@ -257,13 +278,22 @@ export const PlayView: React.FC<PlayViewProps> = ({
     positionKey(createInitialState(initialVariant, initialFen || undefined)),
   ]);
   const [moves, setMoves] = useState<Move[]>([]);
+  const [moveTimesMs, setMoveTimesMs] = useState<number[]>([]);
   const [viewPly, setViewPly] = useState<number | null>(null);
   const [gameResult, setGameResult] = useState<GameResult | null>(null);
   const [clocks, setClocks] = useState<{ w: number; b: number }>({ w: 180, b: 180 });
   const [aiThinking, setAiThinking] = useState(false);
   const [copiedPgn, setCopiedPgn] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [autoRematchSec, setAutoRematchSec] = useState<number | null>(null);
+  const [archiveSearch, setArchiveSearch] = useState('');
+  const [archiveResultFilter, setArchiveResultFilter] = useState<'all' | '1-0' | '0-1' | '1/2-1/2'>('all');
+  const [archiveVariantFilter, setArchiveVariantFilter] = useState<'all' | ChessVariant>('all');
+  const [simulHostBonusMin, setSimulHostBonusMin] = useState<number>(5);
+  const [simulRatingCap, setSimulRatingCap] = useState<number>(2400);
+  const [simulQueuePaused, setSimulQueuePaused] = useState<boolean>(false);
   const lowTimeWarnedRef = useRef<{ w: boolean; b: boolean }>({ w: false, b: false });
+  const moveTimestampRef = useRef<number>(Date.now());
   const premovesEnabled = prefs.premoveEnabled !== false;
 
   useEffect(() => {
@@ -272,17 +302,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
     }
   }, [premovesEnabled, premoveQueue.length]);
 
+  useEffect(() => {
+    if (prefs.kidMode) setChatDisabled(true);
+  }, [prefs.kidMode]);
+
   const initialFenRef = useRef<string | undefined>(initialFen || undefined);
 
   const activeRatingCategory: RatingCategory = useMemo(() => {
-    if (boardState.variant === 'chess960') return 'chess960';
-    if (timeControl.baseSeconds > 0 && timeControl.baseSeconds < 180) return 'bullet';
-    if (timeControl.baseSeconds >= 180 && timeControl.baseSeconds <= 480) return 'blitz';
-    if (timeControl.baseSeconds > 480 && timeControl.baseSeconds < 900) return 'rapid';
-    return 'classical';
-  }, [boardState.variant, timeControl.baseSeconds]);
+    return classifyRatingCategory(boardState.variant, timeControl.id === 'unlimited' ? '30+0' : timeControl.id);
+  }, [boardState.variant, timeControl.id]);
 
-  const currentUserElo = userRatings ? userRatings[activeRatingCategory] : 1620;
+  const currentUserElo =
+    (userRatings?.[activeRatingCategory] as number | undefined) ?? userRatings?.blitz ?? 1620;
 
   // Sync if launched from Board Editor
   useEffect(() => {
@@ -294,6 +325,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setFens([toFen(st)]);
       setPosKeys([positionKey(st)]);
       setMoves([]);
+      setMoveTimesMs([]);
+      moveTimestampRef.current = Date.now();
       setViewPly(null);
       setGameResult(null);
       setPremoveQueue([]);
@@ -322,6 +355,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const cat =
       baseSec === 0
         ? 'Casual'
+        : baseSec < 45
+        ? 'UltraBullet'
         : baseSec < 180
         ? 'Bullet'
         : baseSec <= 480
@@ -330,7 +365,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         ? 'Rapid'
         : 'Classical';
     setTimeControl({
-      id: `custom-${mins}+${inc}`,
+      id: `${mins}+${inc}`,
       label: `${labelMins}+${inc}`,
       category: cat,
       baseSeconds: baseSec,
@@ -374,6 +409,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setFens([toFen(st)]);
     setPosKeys([positionKey(st)]);
     setMoves([]);
+    setMoveTimesMs([]);
+    moveTimestampRef.current = Date.now();
     setViewPly(null);
     setGameResult(null);
     setLastEloDelta(null);
@@ -397,12 +434,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setFlipped(chosenColor === 'b');
     setClocks({ w: tc.baseSeconds, b: tc.baseSeconds });
     setSavedNotice(false);
+    setAutoRematchSec(null);
     setGameActive(true);
     setVsSplashVisible(true);
     window.setTimeout(() => setVsSplashVisible(false), 1600);
   };
 
-  const finishAndRecordGame = (res: GameResult, finalMoves: Move[], finalFens: string[]) => {
+  const finishAndRecordGame = (
+    res: GameResult,
+    finalMoves: Move[],
+    finalFens: string[],
+    finalMoveTimesMs: number[] = moveTimesMs
+  ) => {
     setGameResult(res);
     if (res.status === 'aborted') {
       soundFX.move();
@@ -452,6 +495,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       openingEco: opening.eco,
       openingName: opening.name,
       userColor: opponentMode === 'ai' ? userColor : undefined,
+      moveTimesMs: finalMoveTimesMs.length > 0 ? finalMoveTimesMs : undefined,
     };
     const hasWild = fogOfWar || duckChess || handAndBrain;
     if (res.winner === userColor && res.status === 'checkmate') {
@@ -473,6 +517,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
     }
     onGameCompleted(record, { isWild: hasWild, bossId: activeBossId || undefined });
     setSavedNotice(true);
+    const rematchPolicy = prefs.autoRematch || 'manual';
+    if (
+      rematchPolicy === 'always' ||
+      (rematchPolicy === 'casual' && !isRated)
+    ) {
+      setAutoRematchSec(4);
+    }
   };
 
   const pickRandomDuckSquare = (st: BoardState, currentDuck: string | null): string | null => {
@@ -492,6 +543,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const applyPlayerOrAiMove = (mv: Move) => {
     if (gameResult) return;
     if (duckChess && awaitingDuckPlacement) return;
+    const nowMs = Date.now();
+    const elapsedMs =
+      moves.length === 0 ? 0 : Math.max(50, Math.min(300_000, nowMs - moveTimestampRef.current));
+    moveTimestampRef.current = nowMs;
+    const nextMoveTimes = [...moveTimesMs, elapsedMs];
+
     const res = makeMove(boardState, mv);
     const committedMove: Move = { ...mv, san: res.san, uci: res.uci };
     const nextMoves = [...moves, committedMove];
@@ -515,6 +572,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
     setBoardState(res.next);
     setMoves(nextMoves);
+    setMoveTimesMs(nextMoveTimes);
     setFens(nextFens);
     setPosKeys(nextKeys);
     setViewPly(null);
@@ -523,8 +581,34 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const terminal = evaluateGameResult(res.next, nextKeys);
     if (terminal) {
       setAwaitingDuckPlacement(false);
-      finishAndRecordGame(terminal, nextMoves, nextFens);
+      finishAndRecordGame(terminal, nextMoves, nextFens, nextMoveTimes);
       return;
+    }
+
+    // Auto-claim draw on threefold repetition or 50-move rule per user policy
+    const latestKey = nextKeys[nextKeys.length - 1];
+    const repCount = nextKeys.filter((k) => k === latestKey).length;
+    const isClaimableDraw = res.next.halfmoveClock >= 100 || repCount >= 3;
+    if (isClaimableDraw) {
+      const policy = prefs.autoDrawClaim || 'under30';
+      const activeClock = clocks[res.next.turn];
+      if (policy === 'always' || (policy === 'under30' && timeControl.baseSeconds > 0 && activeClock < 30)) {
+        setAwaitingDuckPlacement(false);
+        finishAndRecordGame(
+          {
+            status: res.next.halfmoveClock >= 100 ? 'draw_50move' : 'draw_repetition',
+            winner: 'draw',
+            reason:
+              res.next.halfmoveClock >= 100
+                ? 'Auto-claimed draw (50-move rule)'
+                : 'Auto-claimed draw (Threefold repetition)',
+          },
+          nextMoves,
+          nextFens,
+          nextMoveTimes
+        );
+        return;
+      }
     }
 
     if (duckChess) {
@@ -655,7 +739,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
       ) {
         return;
       }
-      if (e.key === 'z' || e.key === 'Z') {
+      if (e.key === 'Enter' && prefs.sanKeyboardInput && gameActive && !gameResult) {
+        e.preventDefault();
+        moveInputRef.current?.focus();
+      } else if (e.key === 'z' || e.key === 'Z') {
         setZenMode((z) => !z);
       } else if (e.key === 'ArrowLeft') {
         if (moves.length === 0) return;
@@ -675,22 +762,41 @@ export const PlayView: React.FC<PlayViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [subTab, moves.length, viewPly]);
+  }, [subTab, moves.length, viewPly, prefs.sanKeyboardInput, gameActive, gameResult]);
 
-  // Live Clock Tick + Lichess low-time audio chime (< 10s)
+  // Auto-rematch countdown effector
+  useEffect(() => {
+    if (autoRematchSec === null || !gameResult) return;
+    if (autoRematchSec <= 0) {
+      setAutoRematchSec(null);
+      startNewGame(
+        boardState.variant,
+        opponentMode === 'ai' ? (userColor === 'w' ? 'b' : 'w') : 'w'
+      );
+      return;
+    }
+    const id = window.setTimeout(() => {
+      setAutoRematchSec((s) => (s !== null ? s - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRematchSec, gameResult]);
+
+  // Live Sub-Second Clock Tick + Configurable Low-Time Audio Alert
   useEffect(() => {
     if (!gameActive || gameResult || timeControl.baseSeconds === 0 || moves.length === 0) return;
+    const alertThreshold = prefs.lowTimeAlertSec || 10;
     const timer = window.setInterval(() => {
       setClocks((prev) => {
         const turn = boardState.turn;
-        const nextVal = Math.max(0, prev[turn] - 1);
-        if (nextVal <= 10 && nextVal > 0 && !lowTimeWarnedRef.current[turn]) {
+        const nextVal = Math.max(0, Math.round((prev[turn] - 0.1) * 10) / 10);
+        if (nextVal <= alertThreshold && nextVal > 0 && !lowTimeWarnedRef.current[turn]) {
           if (opponentMode === 'local' || turn === userColor) {
             soundFX.lowTime();
             lowTimeWarnedRef.current[turn] = true;
           }
         }
-        if (nextVal === 0) {
+        if (nextVal <= 0) {
           const winner: PieceColor = turn === 'w' ? 'b' : 'w';
           finishAndRecordGame(
             { status: 'timeout', winner, reason: `${turn === 'w' ? 'White' : 'Black'} ran out of time` },
@@ -700,13 +806,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
         }
         return { ...prev, [turn]: nextVal };
       });
-    }, 1000);
+    }, 100);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gameActive, gameResult, timeControl.baseSeconds, boardState.turn, moves.length]);
+  }, [gameActive, gameResult, timeControl.baseSeconds, boardState.turn, moves.length, prefs.lowTimeAlertSec]);
+
+  const takebackAllowed =
+    (prefs.takebackPolicy || 'casual') === 'always' ||
+    ((prefs.takebackPolicy || 'casual') === 'casual' && !isRated);
 
   const handleTakeback = () => {
-    if (gameResult || moves.length === 0) return;
+    if (gameResult || moves.length === 0 || !takebackAllowed) return;
     setPremoveQueue([]);
     const pliesBack = opponentMode === 'ai' && moves.length >= 2 && boardState.turn === userColor ? 2 : 1;
     const newLen = moves.length - pliesBack;
@@ -715,6 +825,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const restored = parseFen(targetFen, boardState.variant);
     setBoardState(restored);
     setMoves(moves.slice(0, newLen));
+    setMoveTimesMs((prev) => prev.slice(0, newLen));
+    moveTimestampRef.current = Date.now();
     setFens(fens.slice(0, newLen + 1));
     setPosKeys(posKeys.slice(0, newLen + 1));
     setViewPly(null);
@@ -1093,17 +1205,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
   };
 
   const addSimulChallenger = () => {
-    if (simulBoards.length >= 6) return;
+    if (simulQueuePaused || simulBoards.length >= 6) return;
     const n = simulBoards.length + 1;
     const names = ['Dario', 'Klara', 'Mateo', 'Yuki'];
-    const elo = 1400 + n * 95;
+    const rawElo = 1380 + n * 95;
+    const elo = Math.min(simulRatingCap, rawElo);
     setSimulBoards((prev) => [
       ...prev,
       {
         id: `sim-${Date.now()}`,
         challenger: `Board ${n} · ${names[n % names.length]} (${elo})`,
         elo,
-        skill: Math.min(7, Math.max(2, n)),
+        skill: Math.min(7, Math.max(2, Math.round((elo - 900) / 220))),
         state: createInitialState('standard'),
         moves: [],
         result: null,
@@ -1164,8 +1277,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
       {subTab === 'live' && (
         <LiveMultiplayerBoard
           prefs={prefs}
+          games={games}
           authUser={authUser}
           authToken={authToken}
+          userElo={currentUserElo}
           initialChallengeRoomId={initialChallengeRoomId}
           initialSpectateRoomId={initialSpectateRoomId}
           onClearExternalRoom={onClearChallenge}
@@ -1297,7 +1412,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                         : 'bg-stone-100 dark:bg-zinc-800 text-stone-800 dark:text-zinc-200'
                     }`}
                   >
-                    {formatClock(clocks[topSide])}
+                    {formatClock(clocks[topSide], prefs.tenthsDisplay || 'under10')}
                   </span>
                 )}
               </div>
@@ -1349,6 +1464,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
               keyboardCursorEnabled={prefs.keyboardCursor}
               boardFx={prefs.boardFx !== false}
               blindfold={blindfoldMode || !!prefs.blindfoldPieces || (!!prefs.progressiveBlindfold && moves.length >= 20)}
+              blindfoldMode={blindfoldMode ? 'all' : prefs.blindfoldMode}
+              board3d={prefs.board3d}
+              castlingStyle={prefs.castlingStyle}
+              screenReaderMode={prefs.screenReaderMode}
               premoveQueue={opponentMode === 'ai' && premovesEnabled ? premoveQueue : []}
               onPremoveQueueChange={opponentMode === 'ai' && premovesEnabled ? setPremoveQueue : undefined}
               lastMove={activeLastMove}
@@ -1409,7 +1528,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                         : 'bg-stone-100 dark:bg-zinc-800 text-stone-800 dark:text-zinc-200'
                     }`}
                   >
-                    {formatClock(clocks[bottomSide])}
+                    {formatClock(clocks[bottomSide], prefs.tenthsDisplay || 'under10')}
                   </span>
                 )}
               </div>
@@ -2103,6 +2222,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                           fen: initialFenRef.current,
                           moves,
                           fens,
+                          moveTimesMs,
                           variant: boardState.variant,
                         })
                       }
@@ -2113,6 +2233,20 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     </button>
                   </div>
                 </div>
+                {autoRematchSec !== null && (
+                  <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs">
+                    <span className="font-medium text-emerald-800 dark:text-emerald-200 font-mono">
+                      Auto-rematch starting in {autoRematchSec}s...
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAutoRematchSec(null)}
+                      className="text-xs font-semibold text-stone-600 dark:text-zinc-300 underline"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -2220,13 +2354,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 <form onSubmit={handleMoveInputSubmit} className="space-y-1">
                   <div className="flex gap-1.5">
                     <input
+                      ref={moveInputRef}
                       type="text"
                       value={moveInput}
                       onChange={(e) => {
                         setMoveInput(e.target.value);
                         if (moveInputError) setMoveInputError(null);
                       }}
-                      placeholder="Type move (e.g. e4, Nf3, O-O)"
+                      placeholder={prefs.sanKeyboardInput ? 'Type SAN move (Enter to focus, e.g. e4, Nf3)...' : 'Type move (e.g. e4, Nf3, O-O)'}
                       className="flex-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono text-xs text-stone-900 dark:text-zinc-100"
                     />
                     {prefs.voiceControl && (
@@ -2264,7 +2399,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   <button
                     type="button"
                     onClick={handleTakeback}
-                    disabled={moves.length === 0}
+                    disabled={moves.length === 0 || !takebackAllowed}
+                    title={takebackAllowed ? 'Undo last move' : `Takebacks disabled (${prefs.takebackPolicy || 'casual'} policy)`}
                     className="flex-1 py-1.5 px-2 rounded-lg border border-stone-200 dark:border-zinc-800 text-xs font-medium text-stone-700 dark:text-zinc-300 hover:bg-stone-50 dark:hover:bg-zinc-800 disabled:opacity-40 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -2473,47 +2609,120 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </div>
             )}
 
-            {/* Recent Games Archive */}
-            {!zenMode && games.length > 0 && (
-              <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-700 dark:text-zinc-300">
-                    <History className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Recent Games ({games.length})</span>
-                  </div>
-                </div>
-                <div className="space-y-1.5 max-h-40 overflow-y-auto thin-scroll">
-                  {games.slice(0, 6).map((g) => (
-                    <div
-                      key={g.id}
-                      className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-100 dark:border-zinc-800 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium text-stone-900 dark:text-zinc-100 truncate">
-                          {g.white} vs {g.black}
-                        </div>
-                        <div className="text-[11px] font-mono text-stone-500 dark:text-zinc-400 truncate">
-                          {g.result} · {g.timeControl} · {g.openingName || g.variant}
-                        </div>
-                      </div>
+            {/* Advanced Game Archive Search Matrix + Bulk Export */}
+            {!zenMode && games.length > 0 && (() => {
+              const q = archiveSearch.trim().toLowerCase();
+              const filteredGames = games.filter((g) => {
+                if (archiveResultFilter !== 'all' && g.result !== archiveResultFilter) return false;
+                if (archiveVariantFilter !== 'all' && g.variant !== archiveVariantFilter) return false;
+                if (q) {
+                  const hay = `${g.white} ${g.black} ${g.openingName || ''} ${g.openingEco || ''} ${g.timeControl}`.toLowerCase();
+                  if (!hay.includes(q)) return false;
+                }
+                return true;
+              });
+              const triggerBulkDownload = (ext: 'pgn' | 'ndjson') => {
+                const payload =
+                  ext === 'pgn' ? exportGamesBulkPgn(filteredGames) : exportGamesBulkNdjson(filteredGames);
+                const blob = new Blob([payload], {
+                  type: ext === 'pgn' ? 'application/x-chess-pgn' : 'application/x-ndjson',
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `caissa-archive-${filteredGames.length}-games.${ext}`;
+                a.click();
+                URL.revokeObjectURL(url);
+              };
+              return (
+                <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-700 dark:text-zinc-300">
+                      <History className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Game Archive ({filteredGames.length}/{games.length})</span>
+                    </div>
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() =>
-                          onSendToAnalysis({
-                            moves: g.moves,
-                            fens: g.fens,
-                            variant: g.variant,
-                          })
-                        }
-                        className="px-2.5 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap shrink-0"
+                        onClick={() => triggerBulkDownload('pgn')}
+                        className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 text-[10px] font-semibold hover:bg-stone-100 dark:hover:bg-zinc-800"
                       >
-                        Analyze
+                        Bulk PGN
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerBulkDownload('ndjson')}
+                        className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 text-[10px] font-semibold hover:bg-stone-100 dark:hover:bg-zinc-800"
+                      >
+                        Bulk NDJSON
                       </button>
                     </div>
-                  ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input
+                      type="text"
+                      value={archiveSearch}
+                      onChange={(e) => setArchiveSearch(e.target.value)}
+                      placeholder="Opponent / opening..."
+                      className="col-span-1 px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-[11px]"
+                    />
+                    <select
+                      value={archiveResultFilter}
+                      onChange={(e) => setArchiveResultFilter(e.target.value as 'all' | '1-0' | '0-1' | '1/2-1/2')}
+                      className="px-1.5 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-[11px]"
+                    >
+                      <option value="all">All Results</option>
+                      <option value="1-0">1-0 White</option>
+                      <option value="0-1">0-1 Black</option>
+                      <option value="1/2-1/2">½-½ Draw</option>
+                    </select>
+                    <select
+                      value={archiveVariantFilter}
+                      onChange={(e) => setArchiveVariantFilter(e.target.value as 'all' | ChessVariant)}
+                      className="px-1.5 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-[11px]"
+                    >
+                      <option value="all">All Variants</option>
+                      {VARIANTS.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto thin-scroll">
+                    {filteredGames.slice(0, 10).map((g) => (
+                      <div
+                        key={g.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-100 dark:border-zinc-800 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-stone-900 dark:text-zinc-100 truncate">
+                            {g.white} vs {g.black}
+                          </div>
+                          <div className="text-[11px] font-mono text-stone-500 dark:text-zinc-400 truncate">
+                            {g.result} · {g.timeControl} · {g.openingName || g.variant}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSendToAnalysis({
+                              moves: g.moves,
+                              fens: g.fens,
+                              moveTimesMs: g.moveTimesMs,
+                              variant: g.variant,
+                            })
+                          }
+                          className="px-2.5 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap shrink-0"
+                        >
+                          Analyze
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </div>
       )}
@@ -2522,6 +2731,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
       {subTab === 'correspondence' && activeCorr && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           <div className="lg:col-span-7 flex flex-col items-center gap-3">
+            {prefs.vacationUntil && new Date(prefs.vacationUntil).getTime() > Date.now() && (
+              <div className="w-full max-w-[540px] px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-xs font-medium text-amber-800 dark:text-amber-200 flex items-center justify-between">
+                <span>Vacation Freeze Active until {prefs.vacationUntil} · Correspondence timeouts paused</span>
+              </div>
+            )}
             <div className="w-full max-w-[540px] flex items-center justify-between px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800">
               <div>
                 <span className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
@@ -2549,6 +2763,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
               pieceSet={prefs.pieceSet}
               showCoordinates={prefs.showCoordinates}
               highlightLegal={prefs.highlightLegalMoves}
+              blindfoldMode={prefs.blindfoldMode}
+              board3d={prefs.board3d}
+              castlingStyle={prefs.castlingStyle}
+              screenReaderMode={prefs.screenReaderMode}
             />
           </div>
 
@@ -2735,6 +2953,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
               pieceSet={prefs.pieceSet}
               showCoordinates={prefs.showCoordinates}
               highlightLegal={prefs.highlightLegalMoves}
+              blindfoldMode={prefs.blindfoldMode}
+              board3d={prefs.board3d}
+              castlingStyle={prefs.castlingStyle}
+              screenReaderMode={prefs.screenReaderMode}
             />
           </div>
 
@@ -2746,7 +2968,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     Simultaneous Exhibition Host
                   </h2>
                   <p className="text-xs text-stone-500 dark:text-zinc-400">
-                    Play {simulBoards.length} boards at once as White against rated challengers. Score:{' '}
+                    Play {simulBoards.length} boards at once as White · Host bonus +{simulHostBonusMin}m · Cap ≤{simulRatingCap}. Score:{' '}
                     <span className="font-mono font-semibold text-stone-800 dark:text-zinc-200">
                       {simulBoards.reduce(
                         (acc, sb) =>
@@ -2759,11 +2981,23 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSimulQueuePaused((p) => !p)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 ${
+                      simulQueuePaused
+                        ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                        : 'border-stone-200 dark:border-zinc-700 text-stone-700 dark:text-zinc-300'
+                    }`}
+                  >
+                    {simulQueuePaused ? 'Resume Queue' : 'Pause Queue'}
+                  </button>
                   {simulBoards.length < 6 && (
                     <button
                       type="button"
+                      disabled={simulQueuePaused}
                       onClick={addSimulChallenger}
-                      className="px-2.5 py-1.5 rounded-lg border border-emerald-600 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-50 dark:hover:bg-emerald-950/30 flex items-center gap-1 whitespace-nowrap shrink-0"
+                      className="px-2.5 py-1.5 rounded-lg border border-emerald-600 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-40 flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       Add Board
@@ -2777,6 +3011,36 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     Reset Simul
                   </button>
                 </div>
+              </div>
+
+              {/* Simul Host Queue Config */}
+              <div className="grid grid-cols-2 gap-2 p-2.5 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 text-xs">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">Host Extra Clock</span>
+                  <select
+                    value={simulHostBonusMin}
+                    onChange={(e) => setSimulHostBonusMin(Number(e.target.value))}
+                    className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-mono text-xs"
+                  >
+                    <option value={0}>+0 min</option>
+                    <option value={3}>+3 min</option>
+                    <option value={5}>+5 min</option>
+                    <option value={10}>+10 min</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">Challenger Rating Cap</span>
+                  <select
+                    value={simulRatingCap}
+                    onChange={(e) => setSimulRatingCap(Number(e.target.value))}
+                    className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-mono text-xs"
+                  >
+                    <option value={2800}>No Cap</option>
+                    <option value={2200}>Max 2200</option>
+                    <option value={1900}>Max 1900</option>
+                    <option value={1600}>Max 1600</option>
+                  </select>
+                </label>
               </div>
 
               <div className="grid grid-cols-1 gap-2">

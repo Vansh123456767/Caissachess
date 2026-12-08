@@ -129,6 +129,12 @@ interface ChessBoardProps {
   confirmMove?: boolean;
   moveMethod?: MoveMethodId;
   blindfold?: boolean;
+  blindfoldMode?: 'none' | 'w' | 'b' | 'all' | 'progressive';
+  board3d?: boolean;
+  boardPxSize?: number;
+  onBoardResize?: (px: number) => void;
+  castlingStyle?: 'king2' | 'rook' | 'both';
+  screenReaderMode?: boolean;
   premove?: QueuedPremove | null;
   onPremoveSet?: (next: QueuedPremove | null) => void;
   premoveQueue?: QueuedPremove[];
@@ -175,6 +181,12 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   confirmMove = false,
   moveMethod = 'both',
   blindfold = false,
+  blindfoldMode,
+  board3d = false,
+  boardPxSize,
+  onBoardResize,
+  castlingStyle = 'both',
+  screenReaderMode = false,
   premove = null,
   onPremoveSet,
   premoveQueue,
@@ -213,6 +225,18 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     to: [number, number];
     candidates: Move[];
   } | null>(null);
+  const [liveSpeechText, setLiveSpeechText] = useState<string>('');
+  const [customPx, setCustomPx] = useState<number | null>(() => {
+    if (typeof boardPxSize === 'number') return boardPxSize;
+    try {
+      const saved = Number(localStorage.getItem('caissa_board_px_v1'));
+      return Number.isFinite(saved) && saved >= 300 && saved <= 760 ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const effectiveBoardPx = typeof boardPxSize === 'number' ? boardPxSize : customPx;
+  const boardWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setSelectedSq(null);
@@ -406,18 +430,22 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     }
   };
 
-  const tryExecuteMoves = (matching: Move[], from?: [number, number], to?: [number, number]) => {
+  const tryExecuteMoves = (
+    matching: Move[],
+    from?: [number, number],
+    to?: [number, number],
+    forceAutoQueen = false
+  ) => {
     if (matching.length === 0) return false;
     if (matching.length === 1) {
       dispatchOrConfirmMove(matching[0]);
       return true;
     }
-    if (autoQueen) {
+    if (autoQueen || forceAutoQueen) {
       const queenMove = matching.find((m) => m.promotion === 'q') || matching[0];
       dispatchOrConfirmMove(queenMove);
       return true;
     }
-    // Multiple moves to same target => promotion choices!
     if (from && to) {
       setPendingPromo({ from, to, candidates: matching });
       return true;
@@ -425,7 +453,19 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     return false;
   };
 
-  const handleSquareClick = (r: number, c: number) => {
+  // Support castling either by moving King 2 squares or dropping/clicking King onto friendly Rook
+  const findCastleByRookTarget = (fromSq: [number, number], toR: number, toC: number): Move | null => {
+    if (castlingStyle === 'king2') return null;
+    const srcPiece = state.board[fromSq[0]]?.[fromSq[1]];
+    const dstPiece = state.board[toR]?.[toC];
+    if (!srcPiece || srcPiece.type !== 'k' || !dstPiece || dstPiece.type !== 'r' || dstPiece.color !== srcPiece.color) {
+      return null;
+    }
+    const castleSide: 'K' | 'Q' = toC > fromSq[1] ? 'K' : 'Q';
+    return movesFromSelected.find((m) => m.isCastle === castleSide) || null;
+  };
+
+  const handleSquareClick = (r: number, c: number, modAutoQueen = false) => {
     if (!interactive) return;
     const sq = coordToSq(r, c);
     if (onSquareCustomAction && onSquareCustomAction(sq)) {
@@ -481,21 +521,30 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         (m) => m.isDrop && m.piece === selectedDrop && m.to[0] === r && m.to[1] === c
       );
       if (dropMatch.length > 0) {
-        tryExecuteMoves(dropMatch);
+        tryExecuteMoves(dropMatch, undefined, undefined, modAutoQueen);
         return;
       }
       setSelectedDrop(null);
     }
 
-    // 2. If a board square is already selected, try moving there
+    // 2. If a board square is already selected, try moving there (including King-onto-Rook castling)
     if (selectedSq) {
       if (selectedSq[0] === r && selectedSq[1] === c) {
         setSelectedSq(null);
         return;
       }
-      const matching = movesFromSelected.filter((m) => m.to[0] === r && m.to[1] === c);
+      const rookCastle = findCastleByRookTarget(selectedSq, r, c);
+      if (rookCastle) {
+        dispatchOrConfirmMove(rookCastle);
+        return;
+      }
+      const matching = movesFromSelected.filter((m) => {
+        if (m.to[0] !== r || m.to[1] !== c) return false;
+        if (castlingStyle === 'rook' && m.isCastle && state.variant === 'standard') return false;
+        return true;
+      });
       if (matching.length > 0) {
-        tryExecuteMoves(matching, selectedSq, [r, c]);
+        tryExecuteMoves(matching, selectedSq, [r, c], modAutoQueen);
         return;
       }
     }
@@ -546,6 +595,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   const handleDropOnSquare = (r: number, c: number, e: React.DragEvent) => {
     e.preventDefault();
     if (!interactive || moveMethod === 'click' || pendingConfirm) return;
+    const modAutoQueen = e.ctrlKey || e.shiftKey;
     const raw = e.dataTransfer.getData('text/plain');
     if (canPremoveNow) {
       const [fr, fc] = raw.split(',').map((n) => parseInt(n, 10));
@@ -565,17 +615,22 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         (m) => m.isDrop && m.piece === pt && m.to[0] === r && m.to[1] === c
       );
       if (matching.length > 0) {
-        tryExecuteMoves(matching);
+        tryExecuteMoves(matching, undefined, undefined, modAutoQueen);
       }
       return;
     }
     const [fr, fc] = raw.split(',').map((n) => parseInt(n, 10));
     if (isNaN(fr) || isNaN(fc)) return;
+    const rookCastle = findCastleByRookTarget([fr, fc], r, c);
+    if (rookCastle) {
+      dispatchOrConfirmMove(rookCastle);
+      return;
+    }
     const matching = legalMoves.filter(
       (m) => !m.isDrop && m.from && m.from[0] === fr && m.from[1] === fc && m.to[0] === r && m.to[1] === c
     );
     if (matching.length > 0) {
-      tryExecuteMoves(matching, [fr, fc], [r, c]);
+      tryExecuteMoves(matching, [fr, fc], [r, c], modAutoQueen);
     }
   };
 
@@ -733,6 +788,81 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  useEffect(() => {
+    if (!screenReaderMode) return;
+    const pieceWord = (t: PieceType) =>
+      ({ p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' })[t];
+    const readSide = (color: PieceColor) => {
+      const list: string[] = [];
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = state.board[r][c];
+          if (p && p.color === color) list.push(`${pieceWord(p.type)} on ${coordToSq(r, c)}`);
+        }
+      }
+      return list.join(', ');
+    };
+    const speakText = (txt: string) => {
+      setLiveSpeechText(txt);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance(txt));
+        } catch {
+          // ignore speech errors
+        }
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+      const k = e.key.toLowerCase();
+      if (k === 'o') {
+        const mine = allowedColor === 'b' ? 'b' : 'w';
+        speakText(`Own pieces (${mine === 'w' ? 'White' : 'Black'}): ${readSide(mine)}`);
+      } else if (k === 'p') {
+        const opp = allowedColor === 'b' ? 'w' : 'b';
+        speakText(`Opponent pieces (${opp === 'w' ? 'White' : 'Black'}): ${readSide(opp)}`);
+      } else if (k === 'l') {
+        if (lastMove) {
+          speakText(
+            `Last move: ${lastMove.from ? `${coordToSq(lastMove.from[0], lastMove.from[1])} to ` : ''}${coordToSq(lastMove.to[0], lastMove.to[1])}`
+          );
+        } else {
+          speakText('No moves played yet.');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [screenReaderMode, state.board, allowedColor, lastMove]);
+
+  const startBoardCornerResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = boardWrapRef.current?.getBoundingClientRect().width || effectiveBoardPx || 500;
+    const onMoveResize = (mv: PointerEvent) => {
+      const next = Math.max(300, Math.min(760, Math.round(startW + (mv.clientX - startX))));
+      setCustomPx(next);
+      onBoardResize?.(next);
+    };
+    const onUpResize = () => {
+      window.removeEventListener('pointermove', onMoveResize);
+      window.removeEventListener('pointerup', onUpResize);
+      try {
+        if (boardWrapRef.current) {
+          const w = Math.round(boardWrapRef.current.getBoundingClientRect().width);
+          localStorage.setItem('caissa_board_px_v1', String(w));
+        }
+      } catch {
+        // ignore storage errors
+      }
+    };
+    window.addEventListener('pointermove', onMoveResize);
+    window.addEventListener('pointerup', onUpResize);
+  };
+
   const borderFrameClass =
     boardBorder === 'gold-trim'
       ? 'border-2 border-amber-500/80 ring-2 ring-amber-400/30 shadow-lg'
@@ -740,12 +870,38 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       ? 'border-2 border-cyan-400/80 ring-2 ring-cyan-500/30 shadow-[0_0_24px_rgba(34,211,238,0.28)]'
       : 'border border-stone-300 dark:border-zinc-700 shadow-md';
 
+  const isPieceHiddenByBlindfold = (color: PieceColor): boolean => {
+    if (blindfold || blindfoldMode === 'all') return true;
+    if (blindfoldMode === 'w' && color === 'w') return true;
+    if (blindfoldMode === 'b' && color === 'b') return true;
+    if (blindfoldMode === 'progressive' && state.fullmoveNumber >= 2) return true;
+    return false;
+  };
+
   return (
-    <div className={`w-full ${maxWidthClass} flex flex-col gap-1.5 select-none`}>
+    <div
+      ref={boardWrapRef}
+      style={effectiveBoardPx ? { maxWidth: `${effectiveBoardPx}px` } : undefined}
+      className={`w-full ${effectiveBoardPx ? '' : maxWidthClass} flex flex-col gap-1.5 select-none`}
+    >
+      {screenReaderMode && (
+        <div role="status" aria-live="polite" className="sr-only">
+          {liveSpeechText}
+        </div>
+      )}
       {renderPocket(flipped ? 'w' : 'b')}
 
       <div
-        className={`relative w-full aspect-square rounded-lg overflow-hidden ${borderFrameClass} ${
+        style={
+          board3d
+            ? {
+                transform: 'perspective(980px) rotateX(14deg)',
+                transformOrigin: 'center center',
+                boxShadow: '0 22px 35px -12px rgba(0,0,0,0.45)',
+              }
+            : undefined
+        }
+        className={`relative w-full aspect-square rounded-lg overflow-hidden transition-transform duration-300 ${borderFrameClass} ${
           boardFx && checkSq ? 'ring-2 ring-red-500/60' : ''
         }`}
         onContextMenu={(e) => {
@@ -806,11 +962,12 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               return (
                 <div
                   key={sq}
-                  onClick={() => handleSquareClick(r, c)}
+                  onClick={(e) => handleSquareClick(r, c, e.ctrlKey || e.shiftKey)}
                   onMouseDown={(e) => handleMouseDownRight(r, c, e)}
                   onMouseUp={(e) => handleMouseUpRight(r, c, e)}
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => handleDropOnSquare(r, c, e)}
+                  aria-label={`${sq}${piece ? ` ${piece.color === 'w' ? 'white' : 'black'} ${piece.type}` : ''}`}
                   style={{
                     backgroundColor: isLight ? theme.light : theme.dark,
                   }}
@@ -954,7 +1111,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   )}
 
                   {/* Piece */}
-                  {piece && !blindfold && !isFogHidden && (
+                  {piece && !isPieceHiddenByBlindfold(piece.color) && !isFogHidden && (
                     <div
                       draggable={
                         interactive &&
@@ -966,6 +1123,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                         (allowedColor === 'both' || allowedColor === state.turn || canPremoveNow)
                       }
                       onDragStart={(e) => handleDragStart(r, c, e)}
+                      style={
+                        board3d
+                          ? { filter: 'drop-shadow(0 5px 3px rgba(0,0,0,0.42))', transform: 'translateY(-3%) scale(1.04)' }
+                          : undefined
+                      }
                       className={`relative z-10 transition-transform duration-100 active:scale-105 ${
                         pieceScale === 'large' ? 'w-[94%] h-[94%]' : 'w-[86%] h-[86%]'
                       } ${isGhostPremovePiece ? 'opacity-80' : ''}`}
@@ -1112,14 +1274,27 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
           </svg>
         )}
 
-        {/* Promotion Modal Overlay */}
-        {pendingPromo && (
-          <div className="absolute inset-0 z-30 bg-zinc-950/55 backdrop-blur-[2px] flex items-center justify-center">
-            <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-700 rounded-xl p-3 shadow-xl flex flex-col items-center gap-2">
-              <span className="text-xs font-semibold text-stone-700 dark:text-zinc-200">
-                Choose Promotion
-              </span>
-              <div className="flex items-center gap-2">
+        {/* In-Square Lichess-style Promotion Popover */}
+        {pendingPromo && (() => {
+          const [tr, tc] = pendingPromo.to;
+          const vr = flipped ? 7 - tr : tr;
+          const vc = flipped ? 7 - tc : tc;
+          const isTopEdge = vr === 0;
+          return (
+            <div
+              className="absolute inset-0 z-30 bg-zinc-950/35"
+              onClick={() => setPendingPromo(null)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  left: `${vc * 12.5}%`,
+                  width: '12.5%',
+                  top: isTopEdge ? '0%' : undefined,
+                  bottom: isTopEdge ? undefined : '0%',
+                }}
+                className="absolute z-40 flex flex-col bg-white dark:bg-zinc-900 border border-stone-300 dark:border-zinc-700 rounded-md shadow-2xl overflow-hidden"
+              >
                 {pendingPromo.candidates.map((cand) => (
                   <button
                     key={cand.promotion}
@@ -1128,27 +1303,30 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                       setPendingPromo(null);
                       dispatchOrConfirmMove(cand);
                     }}
-                    className="w-12 h-12 rounded-lg bg-stone-100 dark:bg-zinc-800 hover:bg-emerald-500/20 border border-stone-200 dark:border-zinc-700 flex items-center justify-center transition-colors"
+                    className="w-full aspect-square hover:bg-emerald-500/20 flex items-center justify-center transition-colors border-b last:border-b-0 border-stone-200 dark:border-zinc-800"
+                    title={`Promote to ${(cand.promotion || 'q').toUpperCase()} (Tip: Shift/Ctrl-click auto-Queens)`}
                   >
                     <ChessPiece
                       color={cand.color}
                       type={cand.promotion || 'q'}
                       pieceSet={pieceSet}
-                      className="w-9 h-9"
+                      className="w-[82%] h-[82%]"
                     />
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                onClick={() => setPendingPromo(null)}
-                className="text-xs text-stone-500 hover:text-stone-800 dark:text-zinc-400 dark:hover:text-zinc-200 mt-1"
-              >
-                Cancel
-              </button>
             </div>
-          </div>
-        )}
+          );
+        })()}
+
+        {/* Bottom-Right Continuous Corner Board Resizer */}
+        <div
+          onPointerDown={startBoardCornerResize}
+          title="Drag corner to continuously resize board"
+          className="absolute bottom-0 right-0 z-25 w-4 h-4 cursor-nwse-resize flex items-end justify-end p-0.5 opacity-60 hover:opacity-100 transition-opacity"
+        >
+          <span className="w-2.5 h-2.5 border-r-2 border-b-2 border-stone-700 dark:border-zinc-200 rounded-br-[2px]" />
+        </div>
       </div>
 
       {/* Optional Move Confirmation Strip */}

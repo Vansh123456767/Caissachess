@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AuthUser,
   BoardState,
+  BroadcastEvent as ServerBroadcastEvent,
   ChessVariant,
   ClubInfo,
   DirectMessage,
@@ -11,6 +12,7 @@ import {
   LiveGameSummary,
   Move,
   RatingCategory,
+  ServerDmMessage,
   Team,
   UserPreferences,
   UserRatings,
@@ -42,16 +44,20 @@ import { isBotAccount } from '../utils/botFilter';
 import {
   ArrowLeftRight,
   Award,
+  Ban,
+  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   Coins,
   Download,
+  ExternalLink,
   Flame,
   Gift,
   Globe,
   GraduationCap,
+  Grid,
   MessageSquare,
   Microscope,
   Newspaper,
@@ -63,8 +69,10 @@ import {
   Send,
   Shield,
   Sparkles,
+  Star,
   Swords,
   Target,
+  ThumbsUp,
   Trophy,
   Tv,
   User,
@@ -177,6 +185,9 @@ interface CoachListing {
   fide: number;
   languages: string[];
   rate: string;
+  rateNumericInr: number;
+  ratingStars: number;
+  reviews: { author: string; text: string }[];
   specialty: string;
   bio: string;
 }
@@ -189,6 +200,11 @@ const COACHES: CoachListing[] = [
     fide: 2610,
     languages: ['English', 'French'],
     rate: '₹2,500 / hr',
+    rateNumericInr: 2500,
+    ratingStars: 4.9,
+    reviews: [
+      { author: 'Rohan_1950', text: 'Gained +160 FIDE over 4 months working on Lucena & Philidor conversions.' },
+    ],
     specialty: 'Endgame Technique & Calculation',
     bio: 'Grandmaster with 12 years coaching 1400–2300 tournament players in classical positional play.',
   },
@@ -199,6 +215,11 @@ const COACHES: CoachListing[] = [
     fide: 2475,
     languages: ['English', 'Hindi'],
     rate: '₹1,400 / hr',
+    rateNumericInr: 1400,
+    ratingStars: 4.8,
+    reviews: [
+      { author: 'Ananya_BLZ', text: 'Clear Najdorf setups and practical 3+2 blitz time management drills.' },
+    ],
     specialty: 'Sicilian Najdorf & Attacking Chess',
     bio: 'Two-time national junior coach focusing on tactical pattern speed and dynamic pawn structures.',
   },
@@ -209,6 +230,11 @@ const COACHES: CoachListing[] = [
     fide: 2390,
     languages: ['English', 'German'],
     rate: '₹1,600 / hr',
+    rateNumericInr: 1600,
+    ratingStars: 4.9,
+    reviews: [
+      { author: 'Klara_C60', text: 'Structured study chapters with quiz prompts made mistakes memorable.' },
+    ],
     specialty: 'Opening Repertoires & Mistake Review',
     bio: 'Builds practical, low-theory club repertoires tailored to rapid and blitz time controls.',
   },
@@ -219,6 +245,11 @@ const COACHES: CoachListing[] = [
     fide: 2335,
     languages: ['Spanish', 'English'],
     rate: '₹950 / hr',
+    rateNumericInr: 950,
+    ratingStars: 4.7,
+    reviews: [
+      { author: 'Diego_1100', text: 'Went from 980 to 1480 rapid using custom tactical homework packs.' },
+    ],
     specialty: 'Beginner Foundations & Tactics',
     bio: 'Patient structured training for players climbing from 800 to 1600 Elo.',
   },
@@ -248,6 +279,8 @@ interface StreamerInfo {
   topic: string;
   variant: ChessVariant;
   opponent: string;
+  platform: 'Twitch' | 'YouTube';
+  channelUrl: string;
 }
 
 const LIVE_STREAMERS: StreamerInfo[] = [
@@ -260,6 +293,8 @@ const LIVE_STREAMERS: StreamerInfo[] = [
     topic: 'Titled Arena Speedrun · 3+0 Blitz & Post-Game Reviews',
     variant: 'standard',
     opponent: 'IM_Soren (2520)',
+    platform: 'Twitch',
+    channelUrl: 'https://www.twitch.tv/directory/category/chess',
   },
   {
     id: 'str-2',
@@ -270,6 +305,8 @@ const LIVE_STREAMERS: StreamerInfo[] = [
     topic: 'Crazyhouse Tactics & Pocket Sacrifice Masterclass',
     variant: 'crazyhouse',
     opponent: 'EightVariants (2290)',
+    platform: 'YouTube',
+    channelUrl: 'https://www.youtube.com/results?search_query=chess+variants',
   },
   {
     id: 'str-3',
@@ -280,6 +317,8 @@ const LIVE_STREAMERS: StreamerInfo[] = [
     topic: 'Viewer Challenges & Rook Endgame Clinic (5+3)',
     variant: 'standard',
     opponent: 'Marcus_960 (2180)',
+    platform: 'Twitch',
+    channelUrl: 'https://www.twitch.tv/directory/category/chess',
   },
   {
     id: 'str-4',
@@ -290,8 +329,60 @@ const LIVE_STREAMERS: StreamerInfo[] = [
     topic: 'Atomic Opening Traps & Variant Arena Prep',
     variant: 'atomic',
     opponent: 'BlastKing (2260)',
+    platform: 'YouTube',
+    channelUrl: 'https://www.youtube.com/results?search_query=atomic+chess',
   },
 ];
+
+// Safe React JSX Markdown & inline {fen:...} / {study:...} renderer (no raw HTML injection)
+function renderInlineTokens(text: string, boardTheme: UserPreferences['boardTheme'], pieceSet: UserPreferences['pieceSet']) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\{fen:[^}]+\}|\{study:[^}]+\})/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return <strong key={idx} className="font-semibold text-stone-900 dark:text-zinc-100">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('`') && part.endsWith('`')) {
+      return (
+        <code key={idx} className="px-1.5 py-0.5 rounded bg-stone-100 dark:bg-zinc-800 font-mono text-xs text-emerald-700 dark:text-emerald-300">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith('{fen:') && part.endsWith('}')) {
+      const fenStr = part.slice(5, -1).trim();
+      try {
+        const parsedState = parseFen(fenStr, 'standard');
+        return (
+          <div key={idx} className="my-3 p-3 rounded-xl border border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-950 inline-flex flex-col items-center gap-1.5">
+            <div className="w-56">
+              <ChessBoard
+                state={parsedState}
+                interactive={false}
+                boardTheme={boardTheme}
+                pieceSet={pieceSet}
+                showCoordinates={true}
+                maxWidthClass="max-w-[224px]"
+              />
+            </div>
+            <span className="font-mono text-[10px] text-stone-500 truncate max-w-[220px]">{fenStr}</span>
+          </div>
+        );
+      } catch {
+        return <span key={idx} className="font-mono text-xs text-stone-500">{part}</span>;
+      }
+    }
+    if (part.startsWith('{study:') && part.endsWith('}')) {
+      const label = part.slice(7, -1).trim();
+      return (
+        <span key={idx} className="inline-flex items-center gap-1 px-2 py-0.5 mx-0.5 rounded-md border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
+          <BookOpen className="w-3 h-3" />
+          Study: {label}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
 
 export const CommunityView: React.FC<CommunityViewProps> = ({
   prefs,
@@ -570,10 +661,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     return INITIAL_FORUM_POSTS;
   });
   const [postFilter, setPostFilter] = useState<'all' | 'blog' | 'forum'>('all');
+  const [forumCategoryFilter, setForumCategoryFilter] = useState<string>('All');
+  const [forumSearch, setForumSearch] = useState('');
   const [selectedPostId, setSelectedPostId] = useState<string>(INITIAL_FORUM_POSTS[0].id);
   const [replyText, setReplyText] = useState('');
   const [newPostTitle, setNewPostTitle] = useState('');
   const [newPostBody, setNewPostBody] = useState('');
+  const [newPostCategory, setNewPostCategory] = useState<ForumPost['category']>('General');
   const [showNewPost, setShowNewPost] = useState(false);
 
   useEffect(() => {
@@ -585,8 +679,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   }, [posts]);
 
   const filteredPosts = posts.filter((p) => {
-    if (postFilter === 'blog') return p.isBlog;
-    if (postFilter === 'forum') return !p.isBlog;
+    if (postFilter === 'blog' && !p.isBlog) return false;
+    if (postFilter === 'forum' && p.isBlog) return false;
+    if (forumCategoryFilter !== 'All' && p.category !== forumCategoryFilter) return false;
+    const q = forumSearch.trim().toLowerCase();
+    if (q && !p.title.toLowerCase().includes(q) && !p.body.toLowerCase().includes(q)) return false;
     return true;
   });
   const selectedPost = posts.find((p) => p.id === selectedPostId) || filteredPosts[0];
@@ -618,11 +715,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     if (!newPostTitle.trim() || !newPostBody.trim()) return;
     const p: ForumPost = {
       id: `post-${Date.now()}`,
-      category: 'General',
+      category: newPostCategory,
       title: newPostTitle.trim(),
       author: prefs.username,
       createdAt: new Date().toISOString().slice(0, 10),
       body: newPostBody.trim(),
+      upvotes: 1,
+      isBlog: newPostCategory === 'Blog',
       replies: [],
     };
     setPosts((prev) => [p, ...prev]);
@@ -632,15 +731,66 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     setShowNewPost(false);
   };
 
-  // ==================== BROADCASTS, LEADERBOARD & COACHES STATE ====================
+  const upvotePost = (postId: string) => {
+    setPosts((prev) =>
+      prev.map((p) => (p.id === postId ? { ...p, upvotes: (p.upvotes || 0) + 1 } : p))
+    );
+  };
+
+  // ==================== BROADCASTS STUDIO (SSRF-SAFE SERVER + MULTI-BOARD GRID) ====================
+  const [serverBroadcasts, setServerBroadcasts] = useState<ServerBroadcastEvent[]>([]);
+  const [bcViewMode, setBcViewMode] = useState<'focus' | 'grid'>('focus');
+  const [bcNewOpen, setBcNewOpen] = useState(false);
+  const [bcNewTitle, setBcNewTitle] = useState('');
+  const [bcNewPgnUrl, setBcNewPgnUrl] = useState('');
+  const [bcNewPgn, setBcNewPgn] = useState('');
+  const [bcNotice, setBcNotice] = useState<string | null>(null);
   const [broadcastEventIdx, setBroadcastEventIdx] = useState(0);
   const [broadcastBoardIdx, setBroadcastBoardIdx] = useState(0);
   const [broadcastPly, setBroadcastPly] = useState(0);
   const [broadcastFlipped, setBroadcastFlipped] = useState(false);
 
-  const activeBroadcastEvent = BROADCAST_EVENTS[broadcastEventIdx] || BROADCAST_EVENTS[0];
+  const loadBroadcasts = async () => {
+    try {
+      const resp = await fetch('/api/broadcasts');
+      if (resp.ok) {
+        const data = await resp.json();
+        if (Array.isArray(data?.broadcasts)) setServerBroadcasts(data.broadcasts);
+      }
+    } catch {
+      // fallback to bundled events
+    }
+  };
+
+  useEffect(() => {
+    if (subTab === 'broadcasts') void loadBroadcasts();
+  }, [subTab]);
+
+  const combinedBroadcastEvents: BroadcastEvent[] = useMemo(() => {
+    const mappedServer: BroadcastEvent[] = serverBroadcasts.map((sb) => ({
+      id: sb.id,
+      name: sb.title,
+      location: sb.pgnUrl ? 'Remote PGN Relay · Live' : 'Caissa Broadcast Studio',
+      roundLabel: sb.lastSyncedAt ? `Synced ${sb.lastSyncedAt.slice(11, 16)} UTC` : 'Live',
+      boards: sb.rounds.map((r) => ({
+        id: r.id,
+        white: `${r.whiteTitle ? `${r.whiteTitle} ` : ''}${r.white}${r.whiteFed ? ` [${r.whiteFed}]` : ''}`,
+        whiteElo: r.whiteElo || 2700,
+        black: `${r.blackTitle ? `${r.blackTitle} ` : ''}${r.black}${r.blackFed ? ` [${r.blackFed}]` : ''}`,
+        blackElo: r.blackElo || 2700,
+        result: r.result,
+        pgn: r.pgn,
+      })),
+    }));
+    return [...mappedServer, ...BROADCAST_EVENTS];
+  }, [serverBroadcasts]);
+
+  const activeBroadcastEvent =
+    combinedBroadcastEvents[broadcastEventIdx] || combinedBroadcastEvents[0] || BROADCAST_EVENTS[0];
   const activeBroadcastBoard =
-    activeBroadcastEvent.boards[broadcastBoardIdx] || activeBroadcastEvent.boards[0];
+    activeBroadcastEvent.boards[broadcastBoardIdx] ||
+    activeBroadcastEvent.boards[0] ||
+    BROADCAST_EVENTS[0].boards[0];
   const parsedBroadcast = useMemo(
     () => parsePgn(activeBroadcastBoard.pgn),
     [activeBroadcastBoard.pgn]
@@ -662,11 +812,64 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     [broadcastCurrentState]
   );
 
+  const createBroadcast = async () => {
+    if (!bcNewTitle.trim()) return;
+    setBcNotice(null);
+    try {
+      const resp = await fetch('/api/broadcasts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: bcNewTitle.trim(),
+          pgnUrl: bcNewPgnUrl.trim() || undefined,
+          pgn: bcNewPgn.trim() || undefined,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setBcNotice(data?.error || 'Could not create broadcast.');
+        return;
+      }
+      await loadBroadcasts();
+      setBroadcastEventIdx(0);
+      setBroadcastBoardIdx(0);
+      setBcNewTitle('');
+      setBcNewPgnUrl('');
+      setBcNewPgn('');
+      setBcNewOpen(false);
+      setBcNotice('Broadcast created & synced.');
+    } catch {
+      setBcNotice('Network error reaching broadcast server.');
+    }
+  };
+
+  const syncBroadcast = async (id: string) => {
+    setBcNotice(null);
+    try {
+      const resp = await fetch(`/api/broadcasts/${encodeURIComponent(id)}/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setBcNotice(data?.error || 'Sync failed.');
+        return;
+      }
+      await loadBroadcasts();
+      setBcNotice(`Synced round (${data?.rounds?.length || 0} boards).`);
+    } catch {
+      setBcNotice('Sync failed.');
+    }
+  };
+
   const [leaderCategory, setLeaderCategory] = useState<RatingCategory>('blitz');
   const [hideBots, setHideBots] = useState<boolean>(true);
   const [playerSearch, setPlayerSearch] = useState('');
   const [coachSearch, setCoachSearch] = useState('');
   const [coachLang, setCoachLang] = useState('All');
+  const [coachMaxRate, setCoachMaxRate] = useState<number>(3000);
+  const [coachMinFide, setCoachMinFide] = useState<number>(2000);
   const [serverPlayers, setServerPlayers] = useState<
     { id: string; username: string; rating: number; isBot?: boolean; isYou?: boolean; source?: string }[]
   >([]);
@@ -739,7 +942,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   });
 
   const leaderboardRows = useMemo(() => {
-    const userScore = userRatings ? userRatings[leaderCategory] : 1620;
+    const userScore = (userRatings ? userRatings[leaderCategory] : undefined) ?? 1620;
 
     const entries: {
       name: string;
@@ -833,30 +1036,75 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     return { w, d, l, total };
   }, [games]);
 
-  // ==================== FRIENDS, MESSAGING & CHALLENGES ====================
+  // ==================== FRIENDS, MESSAGING (/api/messages) & BLOCKS (/api/blocks) ====================
   const [friends, setFriends] = useState<Friend[]>(INITIAL_FRIENDS);
+  const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
   const [activeFriendId, setActiveFriendId] = useState<string>(INITIAL_FRIENDS[0].id);
-  const [messages, setMessages] = useState<DirectMessage[]>(() => [
-    {
-      id: 'm1',
-      friendId: 'fr-1',
-      sender: 'them',
-      text: 'Up for a 3+2 Blitz or Crazyhouse match later?',
-      timestamp: '19:42',
-    },
-    {
-      id: 'm2',
-      friendId: 'fr-2',
-      sender: 'them',
-      text: 'Check out that Chess960 Arena starting soon!',
-      timestamp: '20:10',
-    },
-  ]);
+  const [messages, setMessages] = useState<DirectMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [challengeVariant, setChallengeVariant] = useState<ChessVariant>('standard');
+  const [dmNotice, setDmNotice] = useState<string | null>(null);
 
-  const activeFriend = friends.find((f) => f.id === activeFriendId) || friends[0];
+  const visibleFriends = friends.filter((f) => !blockedUsers.includes(f.name.toLowerCase()));
+  const activeFriend = visibleFriends.find((f) => f.id === activeFriendId) || visibleFriends[0] || friends[0];
   const friendMessages = messages.filter((m) => m.friendId === activeFriend.id);
+
+  const dmHeaders = useMemo<Record<string, string>>(
+    () => ({
+      'Content-Type': 'application/json',
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : { 'x-caissa-username': prefs.username }),
+    }),
+    [authToken, prefs.username]
+  );
+
+  useEffect(() => {
+    if (subTab !== 'friends') return;
+    fetch('/api/blocks', { headers: dmHeaders })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.blocked)) setBlockedUsers(d.blocked);
+      })
+      .catch(() => {});
+  }, [subTab, dmHeaders]);
+
+  useEffect(() => {
+    if (subTab !== 'friends' || !activeFriend) return;
+    fetch(`/api/messages?with=${encodeURIComponent(activeFriend.name)}`, { headers: dmHeaders })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.messages)) {
+          const mapped: DirectMessage[] = (d.messages as ServerDmMessage[]).map((sm) => ({
+            id: sm.id,
+            friendId: activeFriend.id,
+            sender: sm.fromUser.toLowerCase() === prefs.username.toLowerCase() ? 'me' : 'them',
+            text: sm.body,
+            timestamp: sm.createdAt.slice(11, 16),
+          }));
+          setMessages((prev) => {
+            const others = prev.filter((m) => m.friendId !== activeFriend.id);
+            return [...others, ...mapped];
+          });
+        }
+      })
+      .catch(() => {});
+  }, [subTab, activeFriend?.id, activeFriend?.name, dmHeaders, prefs.username]);
+
+  const toggleBlockFriend = async (username: string, action: 'block' | 'unblock') => {
+    try {
+      const resp = await fetch('/api/blocks', {
+        method: 'POST',
+        headers: dmHeaders,
+        body: JSON.stringify({ username, action }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && Array.isArray(data?.blocked)) {
+        setBlockedUsers(data.blocked);
+        setDmNotice(action === 'block' ? `Blocked ${username}.` : `Unblocked ${username}.`);
+      }
+    } catch {
+      setDmNotice('Unable to update block list.');
+    }
+  };
 
   const rivalryRecord = useMemo(() => {
     const targetLower = activeFriend.name.toLowerCase();
@@ -914,28 +1162,40 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     setSubTab('friends');
   };
 
-  const sendChatMessage = () => {
-    if (!chatInput.trim()) return;
-    const msg: DirectMessage = {
-      id: `dm-${Date.now()}`,
-      friendId: activeFriend.id,
-      sender: 'me',
-      text: chatInput.trim(),
-      timestamp: new Date().toTimeString().slice(0, 5),
-    };
-    setMessages((prev) => [...prev, msg]);
+  const sendChatMessage = async () => {
+    if (!chatInput.trim() || prefs.kidMode) return;
+    const text = chatInput.trim();
     setChatInput('');
-
-    window.setTimeout(() => {
-      const reply: DirectMessage = {
-        id: `dm-r-${Date.now()}`,
+    setDmNotice(null);
+    try {
+      const resp = await fetch('/api/messages', {
+        method: 'POST',
+        headers: dmHeaders,
+        body: JSON.stringify({ toUser: activeFriend.name, body: text }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setDmNotice(data?.error || 'Could not send message.');
+        return;
+      }
+      const msg: DirectMessage = {
+        id: data?.message?.id || `dm-${Date.now()}`,
         friendId: activeFriend.id,
-        sender: 'them',
-        text: `Sounds good! Hit "Send Challenge" whenever you're ready to play.`,
+        sender: 'me',
+        text,
         timestamp: new Date().toTimeString().slice(0, 5),
       };
-      setMessages((prev) => [...prev, reply]);
-    }, 650);
+      setMessages((prev) => [...prev, msg]);
+    } catch {
+      const msg: DirectMessage = {
+        id: `dm-${Date.now()}`,
+        friendId: activeFriend.id,
+        sender: 'me',
+        text,
+        timestamp: new Date().toTimeString().slice(0, 5),
+      };
+      setMessages((prev) => [...prev, msg]);
+    }
   };
 
   return (
@@ -1373,190 +1633,359 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               <span className="font-semibold text-stone-900 dark:text-zinc-100">
                 {streamFlipped ? activeStreamer.opponent : `${activeStreamer.title} ${activeStreamer.handle} (${activeStreamer.rating})`}
               </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setStreamFlipped((f) => !f)}
-                  className="p-1.5 rounded border border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800"
-                  title="Flip Board"
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChallengeStart(activeStreamer.variant)}
-                  className="px-3 py-1 rounded border border-stone-300 dark:border-zinc-700 text-stone-700 dark:text-zinc-200 font-medium"
-                >
-                  Play Same Variant
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onSendToAnalysis({
-                      moves: streamMoves,
-                      fens: streamFens,
-                      variant: activeStreamer.variant,
-                    })
-                  }
-                  className="px-3 py-1 rounded bg-emerald-600 text-white font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <Microscope className="w-3.5 h-3.5" />
-                  Open in Analysis
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setStreamFlipped((f) => !f)}
+                    className="p-1.5 rounded border border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800"
+                    title="Flip Board"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                  </button>
+                  <a
+                    href={activeStreamer.channelUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded border border-stone-300 dark:border-zinc-700 text-stone-700 dark:text-zinc-200 font-medium flex items-center gap-1"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    {activeStreamer.platform}
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => onChallengeStart(activeStreamer.variant)}
+                    className="px-3 py-1 rounded border border-stone-300 dark:border-zinc-700 text-stone-700 dark:text-zinc-200 font-medium"
+                  >
+                    Play Same Variant
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSendToAnalysis({
+                        moves: streamMoves,
+                        fens: streamFens,
+                        variant: activeStreamer.variant,
+                      })
+                    }
+                    className="px-3 py-1 rounded bg-emerald-600 text-white font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <Microscope className="w-3.5 h-3.5" />
+                    Open in Analysis
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* ==================== TOURNAMENT BROADCASTS ==================== */}
+      {/* ==================== TOURNAMENT BROADCASTS STUDIO ==================== */}
       {subTab === 'broadcasts' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          <div className="lg:col-span-4 space-y-4">
-            <div className="space-y-2">
-              <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
-                Tournament Broadcasts
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100 flex items-center gap-2">
+                <Globe className="w-4 h-4 text-emerald-600" />
+                Live Tournament Broadcast Studio
               </h2>
-              {BROADCAST_EVENTS.map((ev, idx) => (
-                <button
-                  key={ev.id}
-                  type="button"
-                  onClick={() => {
-                    setBroadcastEventIdx(idx);
-                    setBroadcastBoardIdx(0);
-                  }}
-                  className={`w-full text-left p-3.5 rounded-xl border transition-colors ${
-                    idx === broadcastEventIdx
-                      ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30'
-                      : 'border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-stone-50 dark:hover:bg-zinc-800/50'
-                  }`}
-                >
-                  <div className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-                    {ev.name}
-                  </div>
-                  <div className="text-xs text-stone-500 dark:text-zinc-400 mt-0.5">
-                    {ev.roundLabel} · {ev.location}
-                  </div>
-                </button>
-              ))}
+              <p className="text-xs text-stone-500 dark:text-zinc-400">
+                Relay public PGN feeds or inspect SuperGM rounds in multi-board overview or focus mode.
+              </p>
             </div>
-
-            <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-2">
-              <div className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
-                Featured Boards ({activeBroadcastEvent.roundLabel})
-              </div>
-              {activeBroadcastEvent.boards.map((b, idx) => (
+            <div className="flex items-center gap-2">
+              <div className="flex gap-1 p-1 bg-stone-100 dark:bg-zinc-900 rounded-lg text-xs">
                 <button
-                  key={b.id}
                   type="button"
-                  onClick={() => setBroadcastBoardIdx(idx)}
-                  className={`w-full text-left p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
-                    idx === broadcastBoardIdx
-                      ? 'border-emerald-600 bg-emerald-50/60 dark:bg-emerald-950/30'
-                      : 'border-stone-200 dark:border-zinc-800 hover:bg-stone-50 dark:hover:bg-zinc-800/50'
-                  }`}
+                  onClick={() => setBcViewMode('focus')}
+                  className={`px-2.5 py-1 rounded font-medium ${bcViewMode === 'focus' ? 'bg-white dark:bg-zinc-800 shadow-xs text-stone-900 dark:text-zinc-100' : 'text-stone-500'}`}
                 >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-stone-900 dark:text-zinc-100 truncate">
-                      {b.white} ({b.whiteElo})
-                    </div>
-                    <div className="text-stone-600 dark:text-zinc-400 truncate">
-                      {b.black} ({b.blackElo})
-                    </div>
-                  </div>
-                  <span className="font-mono font-bold text-stone-800 dark:text-zinc-200 shrink-0">
-                    {b.result}
-                  </span>
+                  Board Focus
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setBcViewMode('grid')}
+                  className={`px-2.5 py-1 rounded font-medium flex items-center gap-1 ${bcViewMode === 'grid' ? 'bg-white dark:bg-zinc-800 shadow-xs text-stone-900 dark:text-zinc-100' : 'text-stone-500'}`}
+                >
+                  <Grid className="w-3 h-3" />
+                  Multi-Board Grid
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBcNewOpen((v) => !v)}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Relay
+              </button>
             </div>
           </div>
 
-          <div className="lg:col-span-8 flex flex-col items-center gap-3">
-            <div className="w-full max-w-[560px] flex items-center justify-between px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 text-xs">
-              <span className="font-semibold text-stone-900 dark:text-zinc-100">
-                {broadcastFlipped
-                  ? `${activeBroadcastBoard.white} (${activeBroadcastBoard.whiteElo})`
-                  : `${activeBroadcastBoard.black} (${activeBroadcastBoard.blackElo})`}
-              </span>
-              <span className="font-mono text-stone-500 dark:text-zinc-400">
-                {activeBroadcastEvent.name}
-              </span>
+          {bcNotice && (
+            <div className="px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs text-emerald-800 dark:text-emerald-200">
+              {bcNotice}
             </div>
+          )}
 
-            <div className="w-full max-w-[560px] flex items-stretch justify-center gap-2.5">
-              <EvalBar evalCp={broadcastEval} flipped={broadcastFlipped} />
-              <ChessBoard
-                state={broadcastCurrentState}
-                interactive={false}
-                flipped={broadcastFlipped}
-                boardTheme={prefs.boardTheme}
-                pieceSet={prefs.pieceSet}
-                showCoordinates={prefs.showCoordinates}
-                lastMove={
-                  broadcastPly > 0 && parsedBroadcast.moves[broadcastPly - 1]
-                    ? {
-                        from: parsedBroadcast.moves[broadcastPly - 1].from,
-                        to: parsedBroadcast.moves[broadcastPly - 1].to,
-                      }
-                    : null
-                }
+          {bcNewOpen && (
+            <div className="p-4 rounded-xl border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-2.5 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={bcNewTitle}
+                  onChange={(e) => setBcNewTitle(e.target.value)}
+                  placeholder="Broadcast Event Title (e.g. Grand Swiss Round 4)..."
+                  className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950"
+                />
+                <input
+                  type="url"
+                  value={bcNewPgnUrl}
+                  onChange={(e) => setBcNewPgnUrl(e.target.value)}
+                  placeholder="Public HTTPS PGN feed URL (optional)..."
+                  className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono"
+                />
+              </div>
+              <textarea
+                rows={3}
+                value={bcNewPgn}
+                onChange={(e) => setBcNewPgn(e.target.value)}
+                placeholder="Or paste multi-game PGN text directly..."
+                className="w-full px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono"
               />
-            </div>
-
-            <div className="w-full max-w-[560px] flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 text-xs">
-              <span className="font-semibold text-stone-900 dark:text-zinc-100">
-                {broadcastFlipped
-                  ? `${activeBroadcastBoard.black} (${activeBroadcastBoard.blackElo})`
-                  : `${activeBroadcastBoard.white} (${activeBroadcastBoard.whiteElo})`}
-              </span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setBroadcastFlipped((f) => !f)}
-                  className="p-1.5 rounded border border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-300"
-                  title="Flip Board"
+                  onClick={() => setBcNewOpen(false)}
+                  className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700"
                 >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  Cancel
                 </button>
                 <button
                   type="button"
-                  onClick={() => setBroadcastPly((p) => Math.max(0, p - 1))}
-                  disabled={broadcastPly === 0}
-                  className="p-1.5 rounded border border-stone-200 dark:border-zinc-700 disabled:opacity-30"
-                  title="Previous move"
+                  onClick={() => void createBroadcast()}
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <span className="font-mono tabular-nums px-1.5 text-stone-600 dark:text-zinc-300">
-                  Ply {broadcastPly}/{parsedBroadcast.moves.length}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setBroadcastPly((p) => Math.min(parsedBroadcast.moves.length, p + 1))
-                  }
-                  disabled={broadcastPly >= parsedBroadcast.moves.length}
-                  className="p-1.5 rounded border border-stone-200 dark:border-zinc-700 disabled:opacity-30"
-                  title="Next move"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onSendToAnalysis({
-                      moves: parsedBroadcast.moves,
-                      fens: parsedBroadcast.fens,
-                      variant: 'standard',
-                    })
-                  }
-                  className="ml-1 px-3 py-1 rounded bg-emerald-600 text-white font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <Microscope className="w-3.5 h-3.5" />
-                  Open in Analysis
+                  Publish Broadcast
                 </button>
               </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="lg:col-span-4 space-y-4">
+              <div className="space-y-2">
+                {combinedBroadcastEvents.map((ev, idx) => (
+                  <div
+                    key={ev.id}
+                    className={`p-3.5 rounded-xl border transition-colors ${
+                      idx === broadcastEventIdx
+                        ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30'
+                        : 'border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBroadcastEventIdx(idx);
+                        setBroadcastBoardIdx(0);
+                      }}
+                      className="w-full text-left"
+                    >
+                      <div className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
+                        {ev.name}
+                      </div>
+                      <div className="text-xs text-stone-500 dark:text-zinc-400 mt-0.5">
+                        {ev.roundLabel} · {ev.location}
+                      </div>
+                    </button>
+                    {serverBroadcasts.some((sb) => sb.id === ev.id) && (
+                      <button
+                        type="button"
+                        onClick={() => void syncBroadcast(ev.id)}
+                        className="mt-2 px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 text-[11px] font-medium flex items-center gap-1 hover:bg-stone-100 dark:hover:bg-zinc-800"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        Sync Round
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
+                  Featured Boards ({activeBroadcastEvent.roundLabel})
+                </div>
+                {activeBroadcastEvent.boards.map((b, idx) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => {
+                      setBroadcastBoardIdx(idx);
+                      setBcViewMode('focus');
+                    }}
+                    className={`w-full text-left p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+                      idx === broadcastBoardIdx
+                        ? 'border-emerald-600 bg-emerald-50/60 dark:bg-emerald-950/30'
+                        : 'border-stone-200 dark:border-zinc-800 hover:bg-stone-50 dark:hover:bg-zinc-800/50'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                        {b.white} ({b.whiteElo})
+                      </div>
+                      <div className="text-stone-600 dark:text-zinc-400 truncate">
+                        {b.black} ({b.blackElo})
+                      </div>
+                    </div>
+                    <span className="font-mono font-bold text-stone-800 dark:text-zinc-200 shrink-0 tabular-nums">
+                      {b.result}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-8">
+              {bcViewMode === 'grid' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {activeBroadcastEvent.boards.map((b, idx) => {
+                    const parsed = parsePgn(b.pgn);
+                    const lastFen = parsed.fens[parsed.fens.length - 1];
+                    const st = parseFen(lastFen, 'standard');
+                    return (
+                      <div
+                        key={b.id}
+                        className="p-4 rounded-xl border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between font-semibold">
+                          <span className="truncate">{b.black} ({b.blackElo})</span>
+                          <span className="font-mono text-emerald-600">{b.result}</span>
+                        </div>
+                        <ChessBoard
+                          state={st}
+                          interactive={false}
+                          boardTheme={prefs.boardTheme}
+                          pieceSet={prefs.pieceSet}
+                          showCoordinates={false}
+                          maxWidthClass="max-w-[260px]"
+                        />
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold truncate">{b.white} ({b.whiteElo})</span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBroadcastBoardIdx(idx);
+                                setBcViewMode('focus');
+                              }}
+                              className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 font-medium"
+                            >
+                              Inspect
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSendToAnalysis({ moves: parsed.moves, fens: parsed.fens, variant: 'standard' })
+                              }
+                              className="px-2 py-1 rounded bg-emerald-600 text-white font-semibold"
+                            >
+                              Analyze
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-3">
+                  <div className="w-full max-w-[560px] flex items-center justify-between px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 text-xs">
+                    <span className="font-semibold text-stone-900 dark:text-zinc-100">
+                      {broadcastFlipped
+                        ? `${activeBroadcastBoard.white} (${activeBroadcastBoard.whiteElo})`
+                        : `${activeBroadcastBoard.black} (${activeBroadcastBoard.blackElo})`}
+                    </span>
+                    <span className="font-mono text-stone-500 dark:text-zinc-400">
+                      {activeBroadcastEvent.name}
+                    </span>
+                  </div>
+
+                  <div className="w-full max-w-[560px] flex items-stretch justify-center gap-2.5">
+                    <EvalBar evalCp={broadcastEval} flipped={broadcastFlipped} />
+                    <ChessBoard
+                      state={broadcastCurrentState}
+                      interactive={false}
+                      flipped={broadcastFlipped}
+                      boardTheme={prefs.boardTheme}
+                      pieceSet={prefs.pieceSet}
+                      showCoordinates={prefs.showCoordinates}
+                      lastMove={
+                        broadcastPly > 0 && parsedBroadcast.moves[broadcastPly - 1]
+                          ? {
+                              from: parsedBroadcast.moves[broadcastPly - 1].from,
+                              to: parsedBroadcast.moves[broadcastPly - 1].to,
+                            }
+                          : null
+                      }
+                    />
+                  </div>
+
+                  <div className="w-full max-w-[560px] flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 text-xs">
+                    <span className="font-semibold text-stone-900 dark:text-zinc-100">
+                      {broadcastFlipped
+                        ? `${activeBroadcastBoard.black} (${activeBroadcastBoard.blackElo})`
+                        : `${activeBroadcastBoard.white} (${activeBroadcastBoard.whiteElo})`}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setBroadcastFlipped((f) => !f)}
+                        className="p-1.5 rounded border border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-300"
+                        title="Flip Board"
+                      >
+                        <ArrowLeftRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBroadcastPly((p) => Math.max(0, p - 1))}
+                        disabled={broadcastPly === 0}
+                        className="p-1.5 rounded border border-stone-200 dark:border-zinc-700 disabled:opacity-30"
+                        title="Previous move"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="font-mono tabular-nums px-1.5 text-stone-600 dark:text-zinc-300">
+                        Ply {broadcastPly}/{parsedBroadcast.moves.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBroadcastPly((p) => Math.min(parsedBroadcast.moves.length, p + 1))
+                        }
+                        disabled={broadcastPly >= parsedBroadcast.moves.length}
+                        className="p-1.5 rounded border border-stone-200 dark:border-zinc-700 disabled:opacity-30"
+                        title="Next move"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSendToAnalysis({
+                            moves: parsedBroadcast.moves,
+                            fens: parsedBroadcast.fens,
+                            variant: 'standard',
+                          })
+                        }
+                        className="ml-1 px-3 py-1 rounded bg-emerald-600 text-white font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        <Microscope className="w-3.5 h-3.5" />
+                        Open in Analysis
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1911,24 +2340,44 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                   </option>
                 ))}
               </select>
+              <select
+                value={coachMaxRate}
+                onChange={(e) => setCoachMaxRate(Number(e.target.value))}
+                className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs font-mono"
+              >
+                <option value={3000}>Any Rate</option>
+                <option value={1500}>≤ ₹1,500/hr</option>
+                <option value={2000}>≤ ₹2,000/hr</option>
+              </select>
+              <select
+                value={coachMinFide}
+                onChange={(e) => setCoachMinFide(Number(e.target.value))}
+                className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs font-mono"
+              >
+                <option value={2000}>All Ratings</option>
+                <option value={2400}>2400+ FIDE</option>
+                <option value={2500}>2500+ GM</option>
+              </select>
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {COACHES.filter((c) => {
               const langOk = coachLang === 'All' || c.languages.includes(coachLang);
+              const rateOk = c.rateNumericInr <= coachMaxRate;
+              const fideOk = c.fide >= coachMinFide;
               const q = coachSearch.trim().toLowerCase();
               const qOk =
                 !q ||
                 c.name.toLowerCase().includes(q) ||
                 c.specialty.toLowerCase().includes(q);
-              return langOk && qOk;
+              return langOk && rateOk && fideOk && qOk;
             }).map((coach) => (
               <div
                 key={coach.id}
                 className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-5 flex flex-col justify-between gap-4"
               >
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-sm font-bold text-stone-900 dark:text-zinc-100">
                       <span className="text-emerald-600 dark:text-emerald-400 mr-1.5">
@@ -1936,8 +2385,9 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       </span>
                       {coach.name}
                     </h3>
-                    <span className="font-mono text-xs font-semibold text-stone-700 dark:text-zinc-300 tabular-nums">
-                      {coach.fide} FIDE · {coach.rate}
+                    <span className="font-mono text-xs font-semibold text-stone-700 dark:text-zinc-300 tabular-nums flex items-center gap-1.5">
+                      <Star className="w-3 h-3 text-amber-500" />
+                      {coach.ratingStars} · {coach.fide} FIDE · {coach.rate}
                     </span>
                   </div>
                   <div className="text-xs font-medium text-stone-700 dark:text-zinc-300">
@@ -1946,6 +2396,17 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                   <p className="text-xs text-stone-500 dark:text-zinc-400 leading-relaxed">
                     {coach.bio}
                   </p>
+                  {coach.reviews.map((rev, rIdx) => (
+                    <div
+                      key={rIdx}
+                      className="p-2 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 text-[11px] text-stone-600 dark:text-zinc-400"
+                    >
+                      <span className="font-semibold text-stone-800 dark:text-zinc-200">
+                        “{rev.text}”
+                      </span>{' '}
+                      — {rev.author}
+                    </div>
+                  ))}
                 </div>
 
                 <button
@@ -2263,7 +2724,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
       {subTab === 'forum' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           <div className="lg:col-span-5 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex gap-1 p-1 bg-stone-100 dark:bg-zinc-900 rounded-lg text-xs">
                 {(['all', 'blog', 'forum'] as const).map((f) => (
                   <button
@@ -2290,21 +2751,54 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               </button>
             </div>
 
-            {showNewPost && (
-              <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-2.5">
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  value={newPostTitle}
-                  onChange={(e) => setNewPostTitle(e.target.value)}
-                  placeholder="Topic title..."
-                  className="w-full px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
+                  value={forumSearch}
+                  onChange={(e) => setForumSearch(e.target.value)}
+                  placeholder="Search posts & blog..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
                 />
+              </div>
+              <select
+                value={forumCategoryFilter}
+                onChange={(e) => setForumCategoryFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
+              >
+                {['All', 'General', 'Game Analysis', 'Variants', 'Blog', 'Feedback', 'Off-Topic'].map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+
+            {showNewPost && (
+              <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-2.5">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newPostTitle}
+                    onChange={(e) => setNewPostTitle(e.target.value)}
+                    placeholder="Topic title..."
+                    className="flex-1 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
+                  />
+                  <select
+                    value={newPostCategory}
+                    onChange={(e) => setNewPostCategory(e.target.value as ForumPost['category'])}
+                    className="px-2 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
+                  >
+                    {(['General', 'Game Analysis', 'Variants', 'Blog', 'Feedback', 'Off-Topic'] as ForumPost['category'][]).map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
                 <textarea
-                  rows={3}
+                  rows={4}
                   value={newPostBody}
                   onChange={(e) => setNewPostBody(e.target.value)}
-                  placeholder="Write your post..."
-                  className="w-full px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
+                  placeholder="Write post... Supports **bold**, `code`, {fen:FEN}, and {study:Name}."
+                  className="w-full px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs font-mono"
                 />
                 <button
                   type="button"
@@ -2328,8 +2822,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       : 'border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900'
                   }`}
                 >
-                  <div className="text-xs text-stone-500 dark:text-zinc-400">
-                    {p.category} · {p.createdAt}
+                  <div className="flex items-center justify-between text-xs text-stone-500 dark:text-zinc-400">
+                    <span>{p.category} · {p.createdAt}</span>
+                    <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                      ▲ {p.upvotes || 0}
+                    </span>
                   </div>
                   <div className="text-sm font-semibold text-stone-900 dark:text-zinc-100 mt-0.5">
                     {p.title}
@@ -2345,17 +2842,27 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           <div className="lg:col-span-7">
             {selectedPost && (
               <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-6 space-y-5">
-                <div>
-                  <div className="text-xs text-stone-500 dark:text-zinc-400">
-                    {selectedPost.category} · Published {selectedPost.createdAt} · By {selectedPost.author}
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs text-stone-500 dark:text-zinc-400">
+                      {selectedPost.category} · Published {selectedPost.createdAt} · By {selectedPost.author}
+                    </div>
+                    <h2 className="font-display text-xl font-bold text-stone-900 dark:text-zinc-100 mt-1">
+                      {selectedPost.title}
+                    </h2>
                   </div>
-                  <h2 className="font-display text-xl font-bold text-stone-900 dark:text-zinc-100 mt-1">
-                    {selectedPost.title}
-                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => upvotePost(selectedPost.id)}
+                    className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 hover:bg-stone-100 dark:hover:bg-zinc-800 text-xs font-semibold flex items-center gap-1.5 tabular-nums"
+                  >
+                    <ThumbsUp className="w-3.5 h-3.5 text-emerald-600" />
+                    {selectedPost.upvotes || 0} Upvote
+                  </button>
                 </div>
-                <p className="text-sm text-stone-700 dark:text-zinc-300 leading-relaxed">
-                  {selectedPost.body}
-                </p>
+                <div className="text-sm text-stone-700 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap">
+                  {renderInlineTokens(selectedPost.body, prefs.boardTheme, prefs.pieceSet)}
+                </div>
 
                 <div className="border-t border-stone-200 dark:border-zinc-800 pt-4 space-y-3">
                   <h3 className="text-xs font-semibold text-stone-600 dark:text-zinc-400">
@@ -2373,22 +2880,24 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       <p className="text-stone-700 dark:text-zinc-300">{rep.text}</p>
                     </div>
                   ))}
-                  <div className="flex gap-2 pt-2">
-                    <input
-                      type="text"
-                      value={replyText}
-                      onChange={(e) => setReplyText(e.target.value)}
-                      placeholder="Write a reply..."
-                      className="flex-1 px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={submitReply}
-                      className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
-                    >
-                      Reply
-                    </button>
-                  </div>
+                  {!prefs.kidMode && (
+                    <div className="flex gap-2 pt-2">
+                      <input
+                        type="text"
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        placeholder="Write a reply..."
+                        className="flex-1 px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={submitReply}
+                        className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
+                      >
+                        Reply
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -2396,14 +2905,21 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         </div>
       )}
 
-      {/* ==================== FRIENDS, MESSAGING & CHALLENGES ==================== */}
+      {/* ==================== FRIENDS, MESSAGING & BLOCKS ==================== */}
       {subTab === 'friends' && (
+        prefs.kidMode ? (
+          <div className="p-6 rounded-xl border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center space-y-2 text-xs text-stone-500 dark:text-zinc-400">
+            <Shield className="w-6 h-6 text-emerald-600 mx-auto" />
+            <div className="text-sm font-bold text-stone-900 dark:text-zinc-100">Kid Mode Active</div>
+            <p>Direct messaging and friend chats are hidden while Kid Mode is enabled in Preferences.</p>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           <div className="lg:col-span-4 space-y-2.5">
             <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
-              Friends & Clubmates
+              Friends & Clubmates ({visibleFriends.length})
             </h2>
-            {friends.map((fr) => (
+            {visibleFriends.map((fr) => (
               <button
                 key={fr.id}
                 type="button"
@@ -2428,9 +2944,31 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                 </div>
               </button>
             ))}
+            {blockedUsers.length > 0 && (
+              <div className="pt-2 border-t border-stone-200 dark:border-zinc-800 space-y-1.5 text-xs">
+                <div className="text-[11px] font-semibold text-stone-400 uppercase">Blocked ({blockedUsers.length})</div>
+                {blockedUsers.map((bu) => (
+                  <div key={bu} className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-zinc-900">
+                    <span className="font-mono text-stone-600 dark:text-zinc-400">{bu}</span>
+                    <button
+                      type="button"
+                      onClick={() => void toggleBlockFriend(bu, 'unblock')}
+                      className="text-[11px] font-semibold text-emerald-600 hover:underline"
+                    >
+                      Unblock
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-8 bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-5 space-y-4">
+            {dmNotice && (
+              <div className="px-3 py-1.5 rounded-lg bg-stone-100 dark:bg-zinc-800 text-xs text-stone-700 dark:text-zinc-300">
+                {dmNotice}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 dark:border-zinc-800 pb-3">
               <div>
                 <h3 className="text-base font-bold text-stone-900 dark:text-zinc-100">
@@ -2457,6 +2995,15 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                 >
                   <Swords className="w-3.5 h-3.5" />
                   {rivalryRecord.trailing ? 'Revenge Rematch' : 'Send Challenge'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleBlockFriend(activeFriend.name, 'block')}
+                  className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 text-xs font-medium flex items-center gap-1"
+                  title="Block user"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  Block
                 </button>
               </div>
             </div>
@@ -2518,14 +3065,14 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') sendChatMessage();
+                  if (e.key === 'Enter') void sendChatMessage();
                 }}
                 placeholder={`Message ${activeFriend.name}...`}
                 className="flex-1 px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
               />
               <button
                 type="button"
-                onClick={sendChatMessage}
+                onClick={() => void sendChatMessage()}
                 className="px-4 py-2 rounded-lg bg-stone-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold flex items-center gap-1.5"
               >
                 <Send className="w-3.5 h-3.5" />
@@ -2534,6 +3081,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
             </div>
           </div>
         </div>
+        )
       )}
     </div>
   );

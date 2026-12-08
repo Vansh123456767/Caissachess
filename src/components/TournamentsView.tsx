@@ -7,29 +7,43 @@ import {
   Move,
   PieceColor,
   Tournament,
+  TournamentGameRecord,
   TournamentPlayer,
   UserPreferences,
 } from '../types/chess';
 import {
   createInitialState,
   evaluateGameResult,
+  exportPgn,
   makeMove,
+  parsePgn,
+  toFen,
   VARIANTS,
 } from '../engine/chessEngine';
 import { findBestMove } from '../engine/aiSearch';
 import { ChessBoard } from './ChessBoard';
 import { soundFX } from '../utils/sound';
 import { isBotAccount } from '../utils/botFilter';
+import { computeTournamentPerformanceRating } from '../utils/glicko2';
 import {
   Award,
+  Ban,
+  BarChart3,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
+  Eye,
+  FileText,
   Flame,
   Globe,
+  KeyRound,
+  Lock,
   LogIn,
   Medal,
   MessageSquare,
+  Microscope,
   Pause,
   Play,
   Plus,
@@ -40,6 +54,7 @@ import {
   Table,
   Trash2,
   Trophy,
+  Unlock,
   User,
   X,
   Zap,
@@ -51,6 +66,12 @@ interface TournamentsViewProps {
   authToken: string | null;
   onOpenAuth: (mode?: 'login' | 'register') => void;
   initialTournamentId?: string | null;
+  onOpenGameInAnalysis?: (payload: {
+    fen?: string;
+    moves?: Move[];
+    fens?: string[];
+    variant: ChessVariant;
+  }) => void;
   onActiveTournamentChange?: (
     info: {
       id: string;
@@ -74,26 +95,27 @@ const TEAM_BATTLE_CLUBS = [
 ];
 
 function createSeedTournaments(username: string, isUserBot = false): Tournament[] {
-  const swissUser = !isUserBot
-    ? [
+  const swissUser: TournamentPlayer[] = isUserBot
+    ? []
+    : [
         {
-          id: 'user',
+          id: 'u',
           name: username,
           rating: 1620,
-          score: 0,
-          streak: 0,
-          gamesPlayed: 0,
-          buchholz: 0,
+          score: 1,
+          streak: 1,
+          gamesPlayed: 1,
           isUser: true,
+          opponents: [],
         },
-      ]
-    : [];
+      ];
 
   return [
     {
       id: 'arena-blitz',
       name: 'Hourly Blitz Arena',
       format: 'arena',
+      scheduleTag: 'Daily',
       variant: 'standard',
       timeControl: '3+0',
       durationMinutes: 45,
@@ -101,12 +123,35 @@ function createSeedTournaments(username: string, isUserBot = false): Tournament[
       status: 'active',
       joined: false,
       createdBy: 'Caissa Club',
-      players: [],
+      players: [
+        { id: 'seed-1', name: 'GM_Aurelia', title: 'GM', rating: 2490, score: 14, streak: 3, gamesPlayed: 6, opponents: [] },
+        { id: 'seed-2', name: 'IM_Soren', title: 'IM', rating: 2340, score: 11, streak: 1, gamesPlayed: 6, opponents: [] },
+        { id: 'seed-3', name: 'Elena_Tactics', rating: 1840, score: 8, streak: 0, gamesPlayed: 5, opponents: [] },
+      ],
+    },
+    {
+      id: 'arena-titled',
+      name: 'Monthly Titled Warmup Arena',
+      format: 'arena',
+      scheduleTag: 'Titled',
+      conditions: { minRating: 2000, minGames: 5 },
+      variant: 'standard',
+      timeControl: '3+0',
+      durationMinutes: 90,
+      currentRound: 1,
+      status: 'active',
+      joined: false,
+      createdBy: 'Caissa Master Desk',
+      players: [
+        { id: 'seed-t1', name: 'GM_Aurelia', title: 'GM', rating: 2640, score: 22, streak: 4, gamesPlayed: 9, opponents: [] },
+        { id: 'seed-t2', name: 'WGM_Elena', title: 'WGM', rating: 2390, score: 18, streak: 2, gamesPlayed: 9, opponents: [] },
+      ],
     },
     {
       id: 'arena-crazyhouse',
-      name: 'Crazyhouse Variant Arena',
+      name: 'Crazyhouse Shield Arena',
       format: 'arena',
+      scheduleTag: 'Shield',
       variant: 'crazyhouse',
       timeControl: '3+2',
       durationMinutes: 60,
@@ -114,12 +159,34 @@ function createSeedTournaments(username: string, isUserBot = false): Tournament[
       status: 'active',
       joined: false,
       createdBy: 'Caissa Club',
-      players: [],
+      players: [
+        { id: 'seed-c1', name: 'DropMaster', title: 'FM', rating: 2190, score: 12, streak: 2, gamesPlayed: 5, opponents: [] },
+        { id: 'seed-c2', name: 'PocketTactician', rating: 1890, score: 7, streak: 0, gamesPlayed: 5, opponents: [] },
+      ],
+    },
+    {
+      id: 'arena-marathon',
+      name: 'Weekend Bullet Marathon',
+      format: 'arena',
+      scheduleTag: 'Marathon',
+      isMarathon: true,
+      variant: 'standard',
+      timeControl: '1+0',
+      durationMinutes: 240,
+      currentRound: 1,
+      status: 'active',
+      joined: false,
+      createdBy: 'Caissa Marathon Crew',
+      players: [
+        { id: 'seed-m1', name: 'BulletExpress', rating: 2140, score: 34, streak: 5, gamesPlayed: 16, opponents: [] },
+        { id: 'seed-m2', name: 'FlagHunter99', rating: 1980, score: 26, streak: 2, gamesPlayed: 15, opponents: [] },
+      ],
     },
     {
       id: 'swiss-open',
       name: 'Caissa Open Swiss Championship',
       format: 'swiss',
+      scheduleTag: 'Daily',
       variant: 'standard',
       timeControl: '5+3',
       totalRounds: 5,
@@ -127,13 +194,21 @@ function createSeedTournaments(username: string, isUserBot = false): Tournament[
       status: 'active',
       joined: !isUserBot,
       createdBy: 'Caissa Club',
-      players: swissUser,
+      players: [
+        ...swissUser,
+        { id: 'sw-1', name: 'FM_Henrik', title: 'FM', rating: 2210, score: 1, streak: 0, gamesPlayed: 1, buchholz: 1, opponents: ['sw-3'], results: [{ oppId: 'sw-3', oppRating: 1680, score: 1 }] },
+        { id: 'sw-2', name: 'Marcus_960', rating: 1790, score: 0.5, streak: 0, gamesPlayed: 1, buchholz: 0.5, opponents: ['sw-4'], results: [{ oppId: 'sw-4', oppRating: 1765, score: 0.5 }] },
+        { id: 'sw-3', name: 'Nadia_Knight', rating: 1680, score: 0, streak: 0, gamesPlayed: 1, buchholz: 1, opponents: ['sw-1'], results: [{ oppId: 'sw-1', oppRating: 2210, score: 0 }] },
+        { id: 'sw-4', name: 'Liam_Gambit', rating: 1765, score: 0.5, streak: 0, gamesPlayed: 1, buchholz: 0.5, opponents: ['sw-2'], results: [{ oppId: 'sw-2', oppRating: 1790, score: 0.5 }] },
+      ],
     },
     {
       id: 'battle-world-teams',
       name: 'Caissa World Team Battle',
       format: 'arena',
+      scheduleTag: 'Daily',
       isTeamBattle: true,
+      teamLeaderCountCap: 5,
       variant: 'standard',
       timeControl: '3+2',
       durationMinutes: 60,
@@ -141,13 +216,19 @@ function createSeedTournaments(username: string, isUserBot = false): Tournament[
       status: 'active',
       joined: false,
       createdBy: 'Team League',
-      players: [],
+      players: [
+        { id: 'tb-1', name: 'GM_Aurelia', title: 'GM', rating: 2490, score: 16, streak: 2, gamesPlayed: 7, team: 'Caissa Vanguard' },
+        { id: 'tb-2', name: 'IM_Soren', title: 'IM', rating: 2310, score: 12, streak: 1, gamesPlayed: 6, team: 'Tactical Union' },
+        { id: 'tb-3', name: 'Sora_Endgame', rating: 1940, score: 9, streak: 0, gamesPlayed: 6, team: 'Endgame Guild' },
+      ],
     },
     {
       id: 'battle-variants-clash',
       name: 'Variants Guild Team Clash',
       format: 'arena',
+      scheduleTag: 'Shield',
       isTeamBattle: true,
+      teamLeaderCountCap: 3,
       variant: 'chess960',
       timeControl: '5+0',
       durationMinutes: 45,
@@ -155,7 +236,9 @@ function createSeedTournaments(username: string, isUserBot = false): Tournament[
       status: 'active',
       joined: false,
       createdBy: 'Chess960 Pioneers',
-      players: [],
+      players: [
+        { id: 'tb-v1', name: 'Marcus_960', rating: 2050, score: 10, streak: 1, gamesPlayed: 4, team: 'Chess960 Pioneers' },
+      ],
     },
   ];
 }
@@ -212,10 +295,14 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   authToken,
   onOpenAuth,
   initialTournamentId = null,
+  onOpenGameInAnalysis,
   onActiveTournamentChange,
 }) => {
   const [formatFilter, setFormatFilter] = useState<'arena' | 'swiss' | 'team_battle' | 'knockout'>('arena');
-  const [lobbyTab, setLobbyTab] = useState<'standings' | 'pairings' | 'crosstable' | 'chat'>('standings');
+  const [lobbyTab, setLobbyTab] = useState<'standings' | 'pairings' | 'crosstable' | 'archive' | 'chat'>('standings');
+  const [tournamentGames, setTournamentGames] = useState<TournamentGameRecord[]>([]);
+  const [gamesLoading, setGamesLoading] = useState<boolean>(false);
+  const [copiedGameId, setCopiedGameId] = useState<string | null>(null);
   const [selectedTeam, setSelectedTeam] = useState<string>(TEAM_BATTLE_CLUBS[0]);
   const [pausedMap, setPausedMap] = useState<Record<string, boolean>>({});
   const [chatByTournament, setChatByTournament] = useState<Record<string, LobbyChatMsg[]>>({});
@@ -253,6 +340,15 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   );
   const [activeKnockoutMatchId, setActiveKnockoutMatchId] = useState<string | null>(null);
 
+  const [scheduleTagFilter, setScheduleTagFilter] = useState<'All' | 'Titled' | 'Shield' | 'Marathon' | 'Daily'>('All');
+  const [teamCapOverride, setTeamCapOverride] = useState<Record<string, number>>({});
+  const [passwordByTournament, setPasswordByTournament] = useState<Record<string, string>>({});
+  const [unlockedPrivateIds, setUnlockedPrivateIds] = useState<Record<string, boolean>>({});
+  const [passwordModalTarget, setPasswordModalTarget] = useState<Tournament | null>(null);
+  const [passwordEntry, setPasswordEntry] = useState('');
+  const [chatLockedMap, setChatLockedMap] = useState<Record<string, boolean>>({});
+  const [mutedAuthors, setMutedAuthors] = useState<Record<string, boolean>>({});
+
   // Create Tournament form state
   const [newName, setNewName] = useState('');
   const [newFormat, setNewFormat] = useState<'arena' | 'swiss' | 'team_battle'>('arena');
@@ -260,16 +356,28 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   const [newTimeControl, setNewTimeControl] = useState<string>('3+2');
   const [newDuration, setNewDuration] = useState<number>(30);
   const [newRounds, setNewRounds] = useState<number>(5);
+  const [newScheduleTag, setNewScheduleTag] = useState<'Titled' | 'Shield' | 'Marathon' | 'Daily' | 'Custom'>('Custom');
+  const [newPassword, setNewPassword] = useState('');
+  const [newMinRating, setNewMinRating] = useState('');
+  const [newMaxRating, setNewMaxRating] = useState('');
+  const [newMinGames, setNewMinGames] = useState('');
+  const [newTeamCap, setNewTeamCap] = useState<number>(5);
   const [createBusy, setCreateBusy] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // Active Tournament Game
   const [playingMatch, setPlayingMatch] = useState<{
     tournamentId: string;
+    tournamentName: string;
+    variant: ChessVariant;
+    timeControl: string;
+    round?: number;
     knockoutNodeId?: string;
     opponent: TournamentPlayer;
     userColor: PieceColor;
     berserk: boolean;
+    initialFen: string;
+    moves: Move[];
     state: BoardState;
     clockSec: number;
     oppClockSec: number;
@@ -320,6 +428,28 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       .catch(() => {});
     return () => window.clearInterval(id);
   }, []);
+
+  // Load persisted tournament game PGN archive whenever selected tournament or knockout view changes
+  useEffect(() => {
+    const targetId = formatFilter === 'knockout' ? 'knockout-cup' : activeId;
+    if (!targetId) return;
+    let cancelled = false;
+    setGamesLoading(true);
+    fetch(`/api/tournaments/${encodeURIComponent(targetId)}/games`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.games)) {
+          setTournamentGames(data.games);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setGamesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId, formatFilter, lobbyTab]);
 
   const archiveToHallOfFame = async (
     tournamentId: string,
@@ -459,13 +589,17 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     }
   }, [globalChatMessages, globalChatOpen]);
 
-  const visibleTournaments = tournaments.filter((t) =>
-    formatFilter === 'team_battle'
-      ? Boolean(t.isTeamBattle)
-      : formatFilter === 'knockout'
-      ? false
-      : t.format === formatFilter && !t.isTeamBattle
-  );
+  const visibleTournaments = tournaments.filter((t) => {
+    const formatOk =
+      formatFilter === 'team_battle'
+        ? Boolean(t.isTeamBattle)
+        : formatFilter === 'knockout'
+        ? false
+        : t.format === formatFilter && !t.isTeamBattle;
+    if (!formatOk) return false;
+    if (scheduleTagFilter !== 'All' && t.scheduleTag !== scheduleTagFilter) return false;
+    return true;
+  });
   const activeTournament =
     tournaments.find((t) => t.id === activeId) || visibleTournaments[0] || tournaments[0];
 
@@ -530,19 +664,94 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
 
   const sortedStandings = useMemo(() => {
     if (!activeTournament) return [];
-    return activeTournament.players
-      .filter((p) => !isBotAccount(p) && !(p.isUser && isUserBot))
-      .sort(
-        (a, b) => b.score - a.score || (b.buchholz || 0) - (a.buchholz || 0) || b.rating - a.rating
-      );
+    const players = activeTournament.players.filter(
+      (p) => !isBotAccount(p) && !(p.isUser && isUserBot)
+    );
+    const scoreById = new Map(players.map((p) => [p.id, p.score]));
+    // Compute Buchholz, Buchholz Cut-1, and Sonneborn-Berger
+    const enriched = players.map((p) => {
+      const results = p.results || [];
+      if (results.length === 0) {
+        return {
+          ...p,
+          buchholz: p.buchholz || 0,
+          buchholzCut1: p.buchholzCut1 ?? p.buchholz ?? 0,
+          sonnebornBerger: p.sonnebornBerger ?? 0,
+        };
+      }
+      const oppScores = results.map((r) => scoreById.get(r.oppId) ?? 0).sort((a, b) => a - b);
+      const bh = oppScores.reduce((acc, s) => acc + s, 0);
+      const bhCut1 = oppScores.length > 1 ? oppScores.slice(1).reduce((acc, s) => acc + s, 0) : bh;
+      const sb = results.reduce((acc, r) => acc + (scoreById.get(r.oppId) ?? 0) * r.score, 0);
+      return {
+        ...p,
+        buchholz: Math.round(bh * 10) / 10,
+        buchholzCut1: Math.round(bhCut1 * 10) / 10,
+        sonnebornBerger: Math.round(sb * 100) / 100,
+      };
+    });
+
+    return enriched.sort(
+      (a, b) =>
+        b.score - a.score ||
+        (b.buchholzCut1 || 0) - (a.buchholzCut1 || 0) ||
+        (b.sonnebornBerger || 0) - (a.sonnebornBerger || 0) ||
+        (b.buchholz || 0) - (a.buchholz || 0) ||
+        b.rating - a.rating
+    );
   }, [activeTournament, isUserBot]);
 
+  // FIDE Dutch Swiss Pairing + Rematch Avoidance
   const roundPairings = useMemo(() => {
+    const pool = [...sortedStandings];
     const pairs: { board: number; white: TournamentPlayer; black: TournamentPlayer | null }[] = [];
-    for (let i = 0; i < sortedStandings.length; i += 2) {
-      const a = sortedStandings[i];
-      const b = sortedStandings[i + 1] || null;
-      const swap = ((activeTournament?.currentRound || 1) + i) % 2 === 1 && b !== null;
+    if (!activeTournament) return pairs;
+
+    if (activeTournament.format === 'swiss') {
+      const used = new Set<string>();
+      // If odd player count, lowest-ranked player without prior bye gets automatic 1-pt Bye
+      let byePlayer: TournamentPlayer | null = null;
+      if (pool.length % 2 === 1) {
+        const revIdx = [...pool].reverse().findIndex((p) => !p.hadBye);
+        const targetIdx = revIdx >= 0 ? pool.length - 1 - revIdx : pool.length - 1;
+        byePlayer = pool[targetIdx];
+        used.add(byePlayer.id);
+      }
+
+      // Dutch split inside score groups: pair top half with bottom half avoiding rematches
+      while (used.size < pool.length - (byePlayer ? 1 : 0)) {
+        const remaining = pool.filter((p) => !used.has(p.id));
+        if (remaining.length < 2) break;
+        const a = remaining[0];
+        const sameGroup = remaining.filter((p) => p.id !== a.id && Math.abs(p.score - a.score) < 0.01);
+        const halfIdx = sameGroup.length >= 2 ? Math.floor(sameGroup.length / 2) : 0;
+        const orderedCandidates = [
+          ...sameGroup.slice(halfIdx),
+          ...sameGroup.slice(0, halfIdx),
+          ...remaining.slice(1).filter((p) => Math.abs(p.score - a.score) >= 0.01),
+        ];
+        const opponent =
+          orderedCandidates.find((c) => !(a.opponents || []).includes(c.id)) || orderedCandidates[0];
+        if (!opponent) break;
+        used.add(a.id);
+        used.add(opponent.id);
+        const swap = ((activeTournament.currentRound || 1) + pairs.length) % 2 === 1;
+        pairs.push({
+          board: pairs.length + 1,
+          white: swap ? opponent : a,
+          black: swap ? a : opponent,
+        });
+      }
+      if (byePlayer) {
+        pairs.push({ board: pairs.length + 1, white: byePlayer, black: null });
+      }
+      return pairs;
+    }
+
+    for (let i = 0; i < pool.length; i += 2) {
+      const a = pool[i];
+      const b = pool[i + 1] || null;
+      const swap = ((activeTournament.currentRound || 1) + i) % 2 === 1 && b !== null;
       pairs.push({
         board: Math.floor(i / 2) + 1,
         white: swap && b ? b : a,
@@ -550,7 +759,11 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       });
     }
     return pairs;
-  }, [sortedStandings, activeTournament?.currentRound]);
+  }, [sortedStandings, activeTournament]);
+
+  const activeTeamLeaderCap = activeTournament
+    ? teamCapOverride[activeTournament.id] ?? activeTournament.teamLeaderCountCap ?? 3
+    : 3;
 
   const teamStandings = useMemo(() => {
     if (!activeTournament?.isTeamBattle) return [];
@@ -565,22 +778,54 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     return Array.from(grouped.entries())
       .map(([teamName, members]) => {
         const sortedMembers = [...members].sort((a, b) => b.score - a.score || b.rating - a.rating);
-        const top3 = sortedMembers.slice(0, 3);
-        const totalScore = top3.reduce((acc, m) => acc + m.score, 0);
+        const topScorers = sortedMembers.slice(0, activeTeamLeaderCap);
+        const totalScore = topScorers.reduce((acc, m) => acc + m.score, 0);
         return {
           teamName,
           memberCount: members.length,
-          topContributors: top3,
+          topContributors: topScorers,
           totalScore,
         };
       })
       .sort((a, b) => b.totalScore - a.totalScore || b.memberCount - a.memberCount);
-  }, [activeTournament, isUserBot]);
+  }, [activeTournament, isUserBot, activeTeamLeaderCap]);
 
-  const toggleJoin = async (t: Tournament) => {
+  const getBaseSeconds = (tc: string): number => {
+    const raw = (tc.split('+')[0] || '3').trim();
+    if (raw === '0.25' || raw === '1/4') return 15;
+    if (raw === '0.5' || raw === '1/2') return 30;
+    return Math.round((parseFloat(raw) || 3) * 60);
+  };
+
+  const checkEligibility = (t: Tournament): string | null => {
+    const cond = t.conditions;
+    if (!cond) return null;
+    const rating = authUser?.rating || 1620;
+    if (typeof cond.minRating === 'number' && rating < cond.minRating) {
+      return `Entry requires rating >= ${cond.minRating} (yours is ${rating}).`;
+    }
+    if (typeof cond.maxRating === 'number' && rating > cond.maxRating) {
+      return `Entry requires rating <= ${cond.maxRating} (yours is ${rating}).`;
+    }
+    return null;
+  };
+
+  const toggleJoin = async (t: Tournament, skipPasswordCheck = false) => {
     if (!t.joined && isUserBot) {
       setStatusNotice('Bots are not allowed in tournament leaderboards.');
       return;
+    }
+    if (!t.joined) {
+      const eligibilityErr = checkEligibility(t);
+      if (eligibilityErr) {
+        setStatusNotice(eligibilityErr);
+        return;
+      }
+      if (t.hasPassword && !unlockedPrivateIds[t.id] && !skipPasswordCheck) {
+        setPasswordModalTarget(t);
+        setPasswordEntry('');
+        return;
+      }
     }
     if (authToken && !t.isTeamBattle) {
       try {
@@ -621,11 +866,14 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             {
               id: 'user',
               name: effectiveUsername,
+              title: prefs.titleBadge || undefined,
               rating: authUser?.rating || 1620,
               score: 0,
               streak: 0,
               gamesPlayed: 0,
               buchholz: 0,
+              opponents: [],
+              results: [],
               team: item.isTeamBattle ? selectedTeam : undefined,
               isUser: true,
             },
@@ -644,8 +892,20 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     const finalName =
       newName.trim() ||
       `${variantLabel} ${isTeamBattle ? 'Team Battle' : apiFormat === 'arena' ? 'Arena' : 'Swiss'}`;
+    const trimmedPass = newPassword.trim();
+    const minR = parseInt(newMinRating, 10);
+    const maxR = parseInt(newMaxRating, 10);
+    const minG = parseInt(newMinGames, 10);
+    const conditions =
+      Number.isFinite(minR) || Number.isFinite(maxR) || Number.isFinite(minG)
+        ? {
+            minRating: Number.isFinite(minR) ? minR : undefined,
+            maxRating: Number.isFinite(maxR) ? maxR : undefined,
+            minGames: Number.isFinite(minG) ? minG : undefined,
+          }
+        : undefined;
 
-    if (authToken && !isTeamBattle) {
+    if (authToken && !isTeamBattle && !trimmedPass && !conditions) {
       setCreateBusy(true);
       try {
         const resp = await fetch('/api/tournaments', {
@@ -680,12 +940,23 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       }
     }
 
-    // Local session creation (also used for Team Battles)
+    const createdId = `tour-${Date.now()}`;
+    if (trimmedPass) {
+      setPasswordByTournament((prev) => ({ ...prev, [createdId]: trimmedPass }));
+      setUnlockedPrivateIds((prev) => ({ ...prev, [createdId]: true }));
+    }
+
+    // Local session creation
     const created: Tournament = {
-      id: `tour-${Date.now()}`,
+      id: createdId,
       name: finalName,
       format: apiFormat,
       isTeamBattle,
+      teamLeaderCountCap: isTeamBattle ? newTeamCap : undefined,
+      scheduleTag: newScheduleTag,
+      isPrivate: Boolean(trimmedPass),
+      hasPassword: Boolean(trimmedPass),
+      conditions,
       variant: newVariant,
       timeControl: newTimeControl,
       durationMinutes: apiFormat === 'arena' ? newDuration : undefined,
@@ -700,11 +971,14 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             {
               id: 'user',
               name: effectiveUsername,
+              title: prefs.titleBadge || undefined,
               rating: authUser?.rating || 1620,
               score: 0,
               streak: 0,
               gamesPlayed: 0,
               buchholz: 0,
+              opponents: [],
+              results: [],
               team: isTeamBattle ? selectedTeam : undefined,
               isUser: true,
             },
@@ -714,6 +988,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     setFormatFilter(isTeamBattle ? 'team_battle' : created.format);
     setActiveId(created.id);
     setNewName('');
+    setNewPassword('');
     setCreateOpen(false);
     setStatusNotice(`Created "${created.name}" for this session.`);
   };
@@ -735,21 +1010,38 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     }
   };
 
-  const launchPairing = (berserk = false) => {
+  const launchPairing = (requestedBerserk = false) => {
     if (!activeTournament) return;
     if (isUserBot) {
       setStatusNotice('Bots are not allowed in tournament leaderboards.');
+      return;
+    }
+    const eligibilityErr = !activeTournament.joined ? checkEligibility(activeTournament) : null;
+    if (eligibilityErr) {
+      setStatusNotice(eligibilityErr);
       return;
     }
     if (pausedMap[activeTournament.id]) {
       setPausedMap((pm) => ({ ...pm, [activeTournament.id]: false }));
     }
     if (!activeTournament.joined) void toggleJoin(activeTournament);
+
+    // Enforce official Lichess Arena Berserk rule: blocked on sub-minute (< 60s) base clocks
+    const baseSec = getBaseSeconds(activeTournament.timeControl);
+    const berserk = Boolean(requestedBerserk && activeTournament.format === 'arena' && baseSec >= 60);
+
+    const userPlayer = activeTournament.players.find((p) => p.isUser);
+    const recentOpps = userPlayer?.opponents || [];
+    const lastOppId = recentOpps[recentOpps.length - 1];
+
     const pool = activeTournament.players.filter(
       (p) => !p.isUser && !isBotAccount(p) && (!activeTournament.isTeamBattle || p.team !== selectedTeam)
     );
     const fallbackPool = activeTournament.players.filter((p) => !p.isUser && !isBotAccount(p));
-    const candidates = pool.length > 0 ? pool : fallbackPool;
+    const candidatesAll = pool.length > 0 ? pool : fallbackPool;
+    // Arena back-to-back avoidance
+    const nonRepeat = candidatesAll.filter((p) => p.id !== lastOppId);
+    const candidates = nonRepeat.length > 0 ? nonRepeat : candidatesAll;
     const opp = candidates[Math.floor(Math.random() * candidates.length)] || {
       id: 'practice-engine',
       name: 'Practice Opponent',
@@ -758,14 +1050,19 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       streak: 0,
       gamesPlayed: 0,
     };
-    const [mins] = activeTournament.timeControl.split('+').map((n) => parseInt(n, 10) || 3);
-    const baseSec = mins * 60;
+    const initState = createInitialState(activeTournament.variant);
     setPlayingMatch({
       tournamentId: activeTournament.id,
+      tournamentName: activeTournament.name,
+      variant: activeTournament.variant,
+      timeControl: activeTournament.timeControl,
+      round: activeTournament.currentRound,
       opponent: opp,
       userColor: Math.random() < 0.5 ? 'w' : 'b',
       berserk,
-      state: createInitialState(activeTournament.variant),
+      initialFen: toFen(initState),
+      moves: [],
+      state: initState,
       clockSec: berserk ? Math.floor(baseSec / 2) : baseSec,
       oppClockSec: baseSec,
       resultText: null,
@@ -778,8 +1075,13 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     if (!userSide) return;
     const oppSide = node.p1.isUser ? node.p2 : node.p1;
     setActiveKnockoutMatchId(node.id);
+    const initState = createInitialState('standard');
     setPlayingMatch({
       tournamentId: 'knockout-cup',
+      tournamentName: knockoutCupTitle,
+      variant: 'standard',
+      timeControl: '3+0',
+      round: node.round,
       knockoutNodeId: node.id,
       opponent: {
         id: `ko-${oppSide.name}`,
@@ -791,7 +1093,9 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       },
       userColor: Math.random() < 0.5 ? 'w' : 'b',
       berserk: false,
-      state: createInitialState('standard'),
+      initialFen: toFen(initState),
+      moves: [],
+      state: initState,
       clockSec: 180,
       oppClockSec: 180,
       resultText: null,
@@ -851,16 +1155,77 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     setActiveKnockoutMatchId(null);
   };
 
-  const recordTournamentOutcome = async (outcome: 'win' | 'draw' | 'loss', reason: string) => {
+  const recordTournamentOutcome = async (
+    outcome: 'win' | 'draw' | 'loss',
+    reason: string,
+    finalMoves?: Move[]
+  ) => {
     if (!playingMatch) return;
-    if (playingMatch.knockoutNodeId) {
+    const matchSnapshot = playingMatch;
+    const movesToArchive = finalMoves ?? matchSnapshot.moves;
+
+    if (movesToArchive.length > 0) {
+      const whiteName =
+        matchSnapshot.userColor === 'w' ? effectiveUsername : matchSnapshot.opponent.name;
+      const blackName =
+        matchSnapshot.userColor === 'b' ? effectiveUsername : matchSnapshot.opponent.name;
+      const pgnResult: '1-0' | '0-1' | '1/2-1/2' =
+        outcome === 'draw'
+          ? '1/2-1/2'
+          : outcome === 'win'
+          ? matchSnapshot.userColor === 'w'
+            ? '1-0'
+            : '0-1'
+          : matchSnapshot.userColor === 'w'
+          ? '0-1'
+          : '1-0';
+      const pgn = exportPgn({
+        white: whiteName,
+        black: blackName,
+        variant: matchSnapshot.variant,
+        result: pgnResult,
+        event: matchSnapshot.tournamentName,
+        initialFen:
+          matchSnapshot.variant === 'standard' ? undefined : matchSnapshot.initialFen,
+        moves: movesToArchive,
+      });
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      void fetch(
+        `/api/tournaments/${encodeURIComponent(matchSnapshot.tournamentId)}/games`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            white: whiteName,
+            black: blackName,
+            userSide: matchSnapshot.userColor,
+            result: pgnResult,
+            reason,
+            variant: matchSnapshot.variant,
+            timeControl: matchSnapshot.timeControl,
+            pgn,
+            round: matchSnapshot.round,
+          }),
+        }
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.game) {
+            setTournamentGames((prev) => [data.game, ...prev].slice(0, 50));
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (matchSnapshot.knockoutNodeId) {
       setPlayingMatch((pm) => (pm ? { ...pm, resultText: reason } : null));
-      resolveKnockoutBracket(playingMatch.knockoutNodeId, outcome === 'win');
+      resolveKnockoutBracket(matchSnapshot.knockoutNodeId, outcome === 'win');
       return;
     }
-    const matchId = playingMatch.tournamentId;
-    const wasBerserk = playingMatch.berserk;
-    const oppId = playingMatch.opponent.id;
+    const matchId = matchSnapshot.tournamentId;
+    const wasBerserk = matchSnapshot.berserk;
+    const oppId = matchSnapshot.opponent.id;
     const userTag = outcome === 'win' ? (wasBerserk ? '2⚡' : '1') : outcome === 'draw' ? '½' : '0';
     setRoundResults((prev) => {
       const tourMap = { ...(prev[matchId] || {}) };
@@ -902,8 +1267,15 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
         if (t.id !== matchId) return t;
         const isSwiss = t.format === 'swiss';
         const nextRound = isSwiss ? Math.min(t.totalRounds || 5, t.currentRound + 1) : t.currentRound;
+        const numericOutcome: 0 | 0.5 | 1 = outcome === 'win' ? 1 : outcome === 'draw' ? 0.5 : 0;
+        const oppOutcome: 0 | 0.5 | 1 = outcome === 'win' ? 0 : outcome === 'draw' ? 0.5 : 1;
         const nextPlayers = t.players.map((p) => {
           if (p.isUser) {
+            const nextOpps = [...(p.opponents || []), oppId];
+            const nextResults = [
+              ...(p.results || []),
+              { oppId, oppRating: matchSnapshot.opponent.rating, score: numericOutcome, berserk: wasBerserk },
+            ];
             if (outcome === 'win') {
               const streakBonus = !isSwiss && p.streak >= 2 ? 2 : 0;
               const berserkBonus = !isSwiss && wasBerserk ? 1 : 0;
@@ -914,6 +1286,8 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 streak: p.streak + 1,
                 gamesPlayed: p.gamesPlayed + 1,
                 buchholz: (p.buchholz || 0) + 1.5,
+                opponents: nextOpps,
+                results: nextResults,
               };
             }
             if (outcome === 'draw') {
@@ -923,9 +1297,29 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 streak: 0,
                 gamesPlayed: p.gamesPlayed + 1,
                 buchholz: (p.buchholz || 0) + 1,
+                opponents: nextOpps,
+                results: nextResults,
               };
             }
-            return { ...p, streak: 0, gamesPlayed: p.gamesPlayed + 1 };
+            return {
+              ...p,
+              streak: 0,
+              gamesPlayed: p.gamesPlayed + 1,
+              opponents: nextOpps,
+              results: nextResults,
+            };
+          }
+          if (p.id === oppId) {
+            return {
+              ...p,
+              score: p.score + (isSwiss ? oppOutcome : oppOutcome === 1 ? 2 : oppOutcome === 0.5 ? 1 : 0),
+              gamesPlayed: p.gamesPlayed + 1,
+              opponents: [...(p.opponents || []), 'user'],
+              results: [
+                ...(p.results || []),
+                { oppId: 'user', oppRating: authUser?.rating || 1620, score: oppOutcome },
+              ],
+            };
           }
           return p;
         });
@@ -978,14 +1372,22 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       const term = evaluateGameResult(res.next);
       soundFX.move();
       const inc = parseInt(activeTournament?.timeControl.split('+')[1] || '0', 10) || 0;
+      const nextMoves = [...playingMatch.moves, move];
       setPlayingMatch((pm) =>
-        pm ? { ...pm, state: res.next, oppClockSec: pm.oppClockSec + inc } : null
+        pm
+          ? {
+              ...pm,
+              state: res.next,
+              moves: [...pm.moves, move],
+              oppClockSec: pm.oppClockSec + inc,
+            }
+          : null
       );
 
       if (term) {
         const outcome =
           term.winner === 'draw' ? 'draw' : term.winner === playingMatch.userColor ? 'win' : 'loss';
-        void recordTournamentOutcome(outcome, term.reason);
+        void recordTournamentOutcome(outcome, term.reason, nextMoves);
       }
     }, 340);
 
@@ -1001,13 +1403,14 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     const inc = playingMatch.berserk
       ? 0
       : parseInt(activeTournament?.timeControl.split('+')[1] || '0', 10) || 0;
+    const nextMoves = [...playingMatch.moves, mv];
     setPlayingMatch((pm) =>
-      pm ? { ...pm, state: res.next, clockSec: pm.clockSec + inc } : null
+      pm ? { ...pm, state: res.next, moves: [...pm.moves, mv], clockSec: pm.clockSec + inc } : null
     );
     if (term) {
       const outcome =
         term.winner === 'draw' ? 'draw' : term.winner === playingMatch.userColor ? 'win' : 'loss';
-      void recordTournamentOutcome(outcome, term.reason);
+      void recordTournamentOutcome(outcome, term.reason, nextMoves);
     }
   };
 
@@ -1230,6 +1633,24 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left Sidebar: Tournament Directory + Persistent Global Chat Window */}
         <div className="lg:col-span-4 space-y-5">
+          {/* Schedule Filter Tags */}
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-stone-100 dark:bg-zinc-900">
+            {(['All', 'Daily', 'Titled', 'Shield', 'Marathon'] as const).map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => setScheduleTagFilter(tag)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                  scheduleTagFilter === tag
+                    ? 'bg-white dark:bg-zinc-800 text-stone-900 dark:text-zinc-100 shadow-xs'
+                    : 'text-stone-500 dark:text-zinc-400 hover:text-stone-800'
+                }`}
+              >
+                {tag}
+              </button>
+            ))}
+          </div>
+
           <div className="space-y-3">
             {visibleTournaments.map((t) => (
               <button
@@ -1243,19 +1664,35 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                  <span className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate flex items-center gap-1.5">
+                    {t.hasPassword && <Lock className="w-3 h-3 text-amber-500 shrink-0" />}
                     {t.name}
                   </span>
-                  <span className="font-mono text-xs text-emerald-600 dark:text-emerald-400 shrink-0">
+                  <span className="font-mono text-xs text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">
                     {t.timeControl}
                   </span>
                 </div>
-                <div className="text-xs text-stone-500 dark:text-zinc-400">
-                  {VARIANTS.find((v) => v.id === t.variant)?.name} · {t.players.length} players ·{' '}
-                  {t.format === 'arena'
-                    ? `${t.durationMinutes}m Arena`
-                    : `Round ${t.currentRound}/${t.totalRounds}`}
+                <div className="text-xs text-stone-500 dark:text-zinc-400 flex flex-wrap items-center gap-1.5">
+                  <span>{VARIANTS.find((v) => v.id === t.variant)?.name}</span>
+                  <span>· {t.players.length} players</span>
+                  <span>
+                    ·{' '}
+                    {t.format === 'arena'
+                      ? `${t.durationMinutes}m Arena`
+                      : `Round ${t.currentRound}/${t.totalRounds}`}
+                  </span>
+                  {t.scheduleTag && (
+                    <span className="px-1.5 py-0.2 rounded-md border border-stone-200 dark:border-zinc-700 text-[10px] font-mono">
+                      {t.scheduleTag}
+                    </span>
+                  )}
                 </div>
+                {(t.conditions?.minRating || t.conditions?.maxRating) && (
+                  <div className="text-[11px] font-mono text-amber-700 dark:text-amber-300">
+                    Eligibility: {t.conditions.minRating ? `>= ${t.conditions.minRating}` : ''}{' '}
+                    {t.conditions.maxRating ? `<= ${t.conditions.maxRating}` : ''} Elo
+                  </div>
+                )}
                 {t.createdBy && (
                   <div className="text-[11px] font-mono text-stone-400 dark:text-zinc-500">
                     Host: {t.createdBy}
@@ -1458,7 +1895,32 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     {playingMatch.berserk ? 'Berserk Active (+1 Bonus Point on Win)' : 'Standard Tournament Clock'}
                   </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {!playingMatch.resultText &&
+                    playingMatch.moves.length === 0 &&
+                    !playingMatch.berserk &&
+                    activeTournament?.format === 'arena' &&
+                    getBaseSeconds(playingMatch.timeControl) >= 60 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPlayingMatch((pm) =>
+                            pm
+                              ? {
+                                  ...pm,
+                                  berserk: true,
+                                  clockSec: Math.max(15, Math.floor(pm.clockSec / 2)),
+                                }
+                              : null
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold flex items-center gap-1"
+                        title="Activate Berserk before playing Move 1"
+                      >
+                        <Zap className="w-3.5 h-3.5" />
+                        Go Berserk
+                      </button>
+                    )}
                   {!playingMatch.resultText ? (
                     <button
                       type="button"
@@ -1572,58 +2034,193 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {([
-                    [1, 'Quarterfinals'],
-                    [2, 'Semifinals'],
-                    [3, 'Grand Final'],
-                  ] as const).map(([roundNum, label]) => (
-                    <div key={roundNum} className="space-y-3">
-                      <div className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
-                        {label}
-                      </div>
-                      {knockoutNodes
-                        .filter((n) => n.round === roundNum)
-                        .map((node) => {
-                          const canPlay =
-                            !node.winner &&
-                            Boolean(node.p1 && node.p2) &&
-                            Boolean(node.p1?.isUser || node.p2?.isUser);
+                {/* Connected 3-Stage Single-Elimination Bracket */}
+                {(() => {
+                  const qfNodes = knockoutNodes.filter((n) => n.round === 1);
+                  const sfNodes = knockoutNodes.filter((n) => n.round === 2);
+                  const finNode = knockoutNodes.find((n) => n.round === 3);
+
+                  const renderMatchCard = (node: KnockoutMatchNode, roundLabel: string) => {
+                    const canPlay =
+                      !node.winner &&
+                      Boolean(node.p1 && node.p2) &&
+                      Boolean(node.p1?.isUser || node.p2?.isUser);
+                    return (
+                      <div
+                        key={node.id}
+                        className={`p-3 rounded-lg border text-xs space-y-2 transition-colors ${
+                          node.winner
+                            ? 'border-emerald-300 dark:border-emerald-800/80 bg-emerald-50/40 dark:bg-emerald-950/15'
+                            : 'border-stone-200 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-950'
+                        }`}
+                      >
+                        {[node.p1, node.p2].map((pl, idx) => {
+                          const isWinner = Boolean(node.winner && pl && node.winner.name === pl.name);
                           return (
                             <div
-                              key={node.id}
-                              className="p-3 rounded-lg border border-stone-200 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-950 space-y-2 text-xs"
+                              key={idx}
+                              className={`flex items-center justify-between px-2 py-1 rounded ${
+                                isWinner
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 font-bold text-emerald-900 dark:text-emerald-200'
+                                  : pl?.isUser
+                                  ? 'font-semibold text-stone-900 dark:text-zinc-100'
+                                  : 'text-stone-600 dark:text-zinc-400'
+                              }`}
                             >
-                              {[node.p1, node.p2].map((pl, idx) => (
-                                <div
-                                  key={idx}
-                                  className={`flex items-center justify-between px-2 py-1 rounded ${
-                                    node.winner && pl && node.winner.name === pl.name
-                                      ? 'bg-emerald-100 dark:bg-emerald-950/50 font-bold text-emerald-900 dark:text-emerald-200'
-                                      : pl?.isUser
-                                      ? 'font-semibold text-stone-900 dark:text-zinc-100'
-                                      : 'text-stone-600 dark:text-zinc-400'
-                                  }`}
-                                >
-                                  <span className="truncate">{pl ? pl.name : 'TBD'}</span>
-                                  {pl && <span className="font-mono text-[11px]">{pl.rating}</span>}
-                                </div>
-                              ))}
-                              {canPlay && (
-                                <button
-                                  type="button"
-                                  onClick={() => startKnockoutMatch(node)}
-                                  className="w-full py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
-                                >
-                                  Play {roundNum === 3 ? 'Final' : roundNum === 2 ? 'Semifinal' : 'Quarterfinal'}
-                                </button>
-                              )}
+                              <span className="truncate">{pl ? pl.name : 'TBD'}</span>
+                              {pl && <span className="font-mono tabular-nums text-[11px]">{pl.rating}</span>}
                             </div>
                           );
                         })}
+                        {canPlay && (
+                          <button
+                            type="button"
+                            onClick={() => startKnockoutMatch(node)}
+                            className="w-full py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
+                          >
+                            Play {roundLabel}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  };
+
+                  return (
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-0 items-stretch">
+                      {/* Round 1: Quarterfinals */}
+                      <div className="md:col-span-4 flex flex-col justify-between gap-3 md:pr-4">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
+                          Quarterfinals
+                        </div>
+                        <div className="space-y-3">
+                          {qfNodes.map((n) => renderMatchCard(n, 'Quarterfinal'))}
+                        </div>
+                      </div>
+
+                      {/* Round 2: Semifinals + Bracket Elbow Connectors */}
+                      <div className="md:col-span-4 flex flex-col justify-between gap-3 md:px-4 relative">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
+                          Semifinals
+                        </div>
+                        <div className="flex-1 flex flex-col justify-around gap-4 relative">
+                          {sfNodes.map((n, sIdx) => (
+                            <div key={n.id} className="relative">
+                              {/* Desktop left-side QF->SF bracket fork */}
+                              <div
+                                aria-hidden="true"
+                                className={`hidden md:block absolute -left-4 top-1/2 -translate-y-1/2 w-4 h-24 border-y-2 border-r-2 rounded-r pointer-events-none ${
+                                  qfNodes[sIdx * 2]?.winner || qfNodes[sIdx * 2 + 1]?.winner
+                                    ? 'border-emerald-500/70'
+                                    : 'border-stone-300 dark:border-zinc-700'
+                                }`}
+                              />
+                              <div
+                                aria-hidden="true"
+                                className={`hidden md:block absolute -left-2 top-1/2 w-2 h-0.5 pointer-events-none ${
+                                  n.p1 || n.p2 ? 'bg-emerald-500/70' : 'bg-stone-300 dark:bg-zinc-700'
+                                }`}
+                              />
+                              {renderMatchCard(n, 'Semifinal')}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Round 3: Grand Final + SF->Final Bracket Fork */}
+                      <div className="md:col-span-4 flex flex-col justify-between gap-3 md:pl-4 relative">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
+                          Grand Final
+                        </div>
+                        <div className="flex-1 flex flex-col justify-center relative">
+                          {finNode && (
+                            <div className="relative">
+                              <div
+                                aria-hidden="true"
+                                className={`hidden md:block absolute -left-4 top-1/2 -translate-y-1/2 w-4 h-36 border-y-2 border-r-2 rounded-r pointer-events-none ${
+                                  sfNodes.some((s) => s.winner)
+                                    ? 'border-emerald-500/70'
+                                    : 'border-stone-300 dark:border-zinc-700'
+                                }`}
+                              />
+                              <div
+                                aria-hidden="true"
+                                className={`hidden md:block absolute -left-2 top-1/2 w-2 h-0.5 pointer-events-none ${
+                                  finNode.p1 || finNode.p2
+                                    ? 'bg-emerald-500/70'
+                                    : 'bg-stone-300 dark:bg-zinc-700'
+                                }`}
+                              />
+                              {renderMatchCard(finNode, 'Final')}
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  ))}
-                </div>
+                  );
+                })()}
+
+                {/* Knockout Cup Archived PGN Games */}
+                {tournamentGames.length > 0 && (
+                  <div className="pt-3 border-t border-stone-200 dark:border-zinc-800 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-stone-800 dark:text-zinc-200 flex items-center gap-1.5">
+                        <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                        Cup PGN Archive ({tournamentGames.length})
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 max-h-52 overflow-y-auto thin-scroll">
+                      {tournamentGames.slice(0, 8).map((g) => (
+                        <div
+                          key={g.id}
+                          className="px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-950 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-semibold text-stone-900 dark:text-zinc-100">
+                              {g.white} vs {g.black}
+                            </span>
+                            <span className="ml-2 font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                              {g.result}
+                            </span>
+                            <span className="ml-2 text-stone-500 dark:text-zinc-400">
+                              {g.reason}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(g.pgn).catch(() => {});
+                                setCopiedGameId(g.id);
+                                setTimeout(() => setCopiedGameId(null), 1500);
+                              }}
+                              className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 text-[11px] font-medium flex items-center gap-1"
+                            >
+                              {copiedGameId === g.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                              {copiedGameId === g.id ? 'Copied' : 'PGN'}
+                            </button>
+                            {onOpenGameInAnalysis && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const parsed = parsePgn(g.pgn);
+                                  onOpenGameInAnalysis({
+                                    moves: parsed.moves,
+                                    fens: parsed.fens,
+                                    variant: g.variant,
+                                  });
+                                }}
+                                className="px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold flex items-center gap-1"
+                              >
+                                <Microscope className="w-3 h-3" />
+                                Analyze
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Hall of Fame Podium */}
@@ -1768,17 +2365,30 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                           : 'Play Next Pairing'
                         : `Play Round ${activeTournament.currentRound}`}
                     </button>
-                    {activeTournament.format === 'arena' && (
-                      <button
-                        type="button"
-                        onClick={() => launchPairing(true)}
-                        className="px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
-                        title="Halve clock for +1 point on win"
-                      >
-                        <Zap className="w-3.5 h-3.5" />
-                        Berserk
-                      </button>
-                    )}
+                    {activeTournament.format === 'arena' && (() => {
+                      const baseSec = getBaseSeconds(activeTournament.timeControl);
+                      const berserkBlocked = baseSec < 60;
+                      return (
+                        <button
+                          type="button"
+                          disabled={berserkBlocked}
+                          onClick={() => launchPairing(true)}
+                          className={`px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                            berserkBlocked
+                              ? 'bg-stone-200 dark:bg-zinc-800 text-stone-400 cursor-not-allowed'
+                              : 'bg-amber-600 hover:bg-amber-700 text-white'
+                          }`}
+                          title={
+                            berserkBlocked
+                              ? 'Berserk disabled on sub-minute (< 1+0) clocks per official Arena rules'
+                              : 'Halve clock & drop increment for +1 point on win'
+                          }
+                        >
+                          <Zap className="w-3.5 h-3.5" />
+                          {berserkBlocked ? 'No Berserk (<1m)' : 'Berserk'}
+                        </button>
+                      );
+                    })()}
                     {sortedStandings.length > 0 && (
                       <button
                         type="button"
@@ -1810,17 +2420,138 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                   </div>
                 )}
 
+                {/* Featured Board 1 Mini-Viewer & Personal TPR Summary Card */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                  {roundPairings[0] && (
+                    <div className="md:col-span-6 rounded-xl border border-stone-200 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-950 p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-stone-600 dark:text-zinc-300">
+                        <span className="flex items-center gap-1.5">
+                          <Eye className="w-3.5 h-3.5 text-emerald-600" />
+                          Featured Board 1
+                        </span>
+                        <span className="font-mono text-stone-400">
+                          {activeTournament.timeControl}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <div className="w-28 shrink-0">
+                          <ChessBoard
+                            state={createInitialState(activeTournament.variant)}
+                            interactive={false}
+                            boardTheme={prefs.boardTheme}
+                            pieceSet={prefs.pieceSet}
+                            showCoordinates={false}
+                            maxWidthClass="max-w-[112px]"
+                          />
+                        </div>
+                        <div className="min-w-0 space-y-1 text-xs">
+                          <div className="font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                            ♔ {roundPairings[0].white.title ? `${roundPairings[0].white.title} ` : ''}
+                            {roundPairings[0].white.name} ({roundPairings[0].white.rating})
+                          </div>
+                          <div className="text-stone-600 dark:text-zinc-400 truncate">
+                            ♚{' '}
+                            {roundPairings[0].black
+                              ? `${roundPairings[0].black.title ? `${roundPairings[0].black.title} ` : ''}${roundPairings[0].black.name} (${roundPairings[0].black.rating})`
+                              : 'BYE'}
+                          </div>
+                          <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                            Score: {roundPairings[0].white.score} – {roundPairings[0].black?.score ?? 0}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {(() => {
+                    const me = activeTournament.players.find((p) => p.isUser);
+                    const resList = me?.results || [];
+                    const tpr = computeTournamentPerformanceRating(
+                      resList.map((r) => ({ opponentRating: r.oppRating, score: r.score }))
+                    );
+                    const avgOpp = resList.length
+                      ? Math.round(resList.reduce((s, r) => s + r.oppRating, 0) / resList.length)
+                      : 0;
+                    const bestWin = resList
+                      .filter((r) => r.score === 1)
+                      .reduce((m, r) => Math.max(m, r.oppRating), 0);
+                    const berserkPct = resList.length
+                      ? Math.round((resList.filter((r) => r.berserk).length / resList.length) * 100)
+                      : 0;
+                    return (
+                      <div className="md:col-span-6 rounded-xl border border-stone-200 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-950 p-3.5 space-y-2">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-stone-600 dark:text-zinc-300">
+                          <span className="flex items-center gap-1.5">
+                            <BarChart3 className="w-3.5 h-3.5 text-amber-500" />
+                            Your Tournament Performance
+                          </span>
+                          <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                            {resList.length} games
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-2 text-center">
+                          <div className="p-2 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800">
+                            <div className="text-[10px] text-stone-400">TPR</div>
+                            <div className="font-mono font-bold tabular-nums text-sm text-emerald-600 dark:text-emerald-400">
+                              {resList.length > 0 ? tpr : '—'}
+                            </div>
+                          </div>
+                          <div className="p-2 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800">
+                            <div className="text-[10px] text-stone-400">Avg Opp</div>
+                            <div className="font-mono font-bold tabular-nums text-sm text-stone-800 dark:text-zinc-200">
+                              {avgOpp || '—'}
+                            </div>
+                          </div>
+                          <div className="p-2 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800">
+                            <div className="text-[10px] text-stone-400">Best Win</div>
+                            <div className="font-mono font-bold tabular-nums text-sm text-stone-800 dark:text-zinc-200">
+                              {bestWin || '—'}
+                            </div>
+                          </div>
+                          <div className="p-2 rounded-lg bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800">
+                            <div className="text-[10px] text-stone-400">Berserk%</div>
+                            <div className="font-mono font-bold tabular-nums text-sm text-amber-600 dark:text-amber-400">
+                              {resList.length ? `${berserkPct}%` : '—'}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
                 {/* Team Battle Standings Table */}
                 {activeTournament.isTeamBattle && teamStandings.length > 0 && (
                   <div className="rounded-xl border border-stone-200 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-950 p-4 space-y-2.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-600 dark:text-zinc-400 flex items-center gap-1.5">
                         <Shield className="w-3.5 h-3.5 text-indigo-500" />
-                        Team Battle Leaderboard (Top 3 Scorers Count)
+                        Team Battle Leaderboard (Top {activeTeamLeaderCap} Scorers Count)
                       </h3>
-                      <span className="text-[11px] font-mono text-stone-500 dark:text-zinc-400">
-                        {teamStandings.length} teams
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <label className="text-[11px] text-stone-500 dark:text-zinc-400 flex items-center gap-1">
+                          Cap:
+                          <select
+                            value={activeTeamLeaderCap}
+                            onChange={(e) =>
+                              setTeamCapOverride((prev) => ({
+                                ...prev,
+                                [activeTournament.id]: Number(e.target.value),
+                              }))
+                            }
+                            className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-mono text-[11px]"
+                          >
+                            {[3, 5, 10, 20].map((cap) => (
+                              <option key={cap} value={cap}>
+                                Top {cap}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <span className="text-[11px] font-mono text-stone-500 dark:text-zinc-400">
+                          {teamStandings.length} teams
+                        </span>
+                      </div>
                     </div>
                     <div className="divide-y divide-stone-200/70 dark:divide-zinc-800 text-xs">
                       {teamStandings.map((team, idx) => (
@@ -1888,6 +2619,18 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    onClick={() => setLobbyTab('archive')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                      lobbyTab === 'archive'
+                        ? 'bg-white dark:bg-zinc-800 text-stone-900 dark:text-zinc-100 shadow-xs'
+                        : 'text-stone-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Game Archive ({tournamentGames.length})
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setLobbyTab('chat')}
                     className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                       lobbyTab === 'chat'
@@ -1918,7 +2661,10 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                           <th className="py-2 pr-3 font-medium">Rating</th>
                           <th className="py-2 pr-3 font-medium">Games</th>
                           {activeTournament.format === 'swiss' && (
-                            <th className="py-2 pr-3 font-medium">Buchholz</th>
+                            <>
+                              <th className="py-2 pr-3 font-medium">BH-Cut1</th>
+                              <th className="py-2 pr-3 font-medium">SB</th>
+                            </>
                           )}
                           <th className="py-2 text-right font-medium">Score</th>
                         </tr>
@@ -1927,7 +2673,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                         {sortedStandings.length === 0 ? (
                           <tr>
                             <td
-                              colSpan={activeTournament.isTeamBattle ? 7 : 6}
+                              colSpan={activeTournament.isTeamBattle ? 8 : 7}
                               className="py-5 text-center text-xs text-stone-500 dark:text-zinc-400"
                             >
                               No human players in this tournament standings yet. Join above to compete.
@@ -1945,6 +2691,11 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                                 {idx + 1}
                               </td>
                               <td className="py-2.5 pr-3 text-stone-900 dark:text-zinc-100">
+                                {pl.title && (
+                                  <span className="mr-1.5 px-1 py-0.2 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-mono text-[10px] font-bold">
+                                    {pl.title}
+                                  </span>
+                                )}
                                 {pl.name}
                                 {pl.streak >= 2 && activeTournament.format === 'arena' && (
                                   <span className="ml-2 text-amber-500 font-mono">
@@ -1964,9 +2715,14 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                                 {pl.gamesPlayed}
                               </td>
                               {activeTournament.format === 'swiss' && (
-                                <td className="py-2.5 pr-3 font-mono tabular-nums text-stone-600 dark:text-zinc-400">
-                                  {(pl.buchholz || 0).toFixed(1)}
-                                </td>
+                                <>
+                                  <td className="py-2.5 pr-3 font-mono tabular-nums text-stone-600 dark:text-zinc-400">
+                                    {(pl.buchholzCut1 ?? pl.buchholz ?? 0).toFixed(1)}
+                                  </td>
+                                  <td className="py-2.5 pr-3 font-mono tabular-nums text-stone-600 dark:text-zinc-400">
+                                    {(pl.sonnebornBerger ?? 0).toFixed(2)}
+                                  </td>
+                                </>
                               )}
                               <td className="py-2.5 text-right font-mono tabular-nums font-bold text-stone-900 dark:text-zinc-100">
                                 {pl.score}
@@ -2107,54 +2863,211 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                   </div>
                 )}
 
-                {/* Tournament Lobby Chat */}
+                {/* Persistent Tournament PGN Game Archive */}
+                {lobbyTab === 'archive' && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-stone-500 dark:text-zinc-400">
+                        {gamesLoading
+                          ? 'Loading archived games...'
+                          : `${tournamentGames.length} completed tournament games recorded`}
+                      </span>
+                      {tournamentGames.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const bundle = tournamentGames.map((g) => g.pgn).join('\n\n');
+                            navigator.clipboard.writeText(bundle).catch(() => {});
+                            setCopiedGameId('all');
+                            setTimeout(() => setCopiedGameId(null), 1600);
+                          }}
+                          className="px-2.5 py-1 rounded border border-stone-200 dark:border-zinc-700 font-medium flex items-center gap-1 hover:bg-stone-50 dark:hover:bg-zinc-800"
+                        >
+                          {copiedGameId === 'all' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          {copiedGameId === 'all' ? 'All PGNs Copied' : 'Copy All PGNs'}
+                        </button>
+                      )}
+                    </div>
+
+                    {tournamentGames.length === 0 ? (
+                      <div className="p-6 rounded-lg border border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-950 text-center text-xs text-stone-500 dark:text-zinc-400">
+                        Play a pairing in this tournament to automatically store its full PGN here for replay and engine review.
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-72 overflow-y-auto thin-scroll">
+                        {tournamentGames.map((g) => (
+                          <div
+                            key={g.id}
+                            className="p-3 rounded-lg border border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-950 flex flex-wrap items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                                {g.white} vs {g.black}
+                              </div>
+                              <div className="font-mono tabular-nums text-[11px] text-stone-500 dark:text-zinc-400">
+                                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                  {g.result}
+                                </span>{' '}
+                                · {g.reason} · {g.variant} · {g.timeControl}
+                                {g.round ? ` · Rd ${g.round}` : ''}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(g.pgn).catch(() => {});
+                                  setCopiedGameId(g.id);
+                                  setTimeout(() => setCopiedGameId(null), 1500);
+                                }}
+                                className="px-2.5 py-1.5 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-medium flex items-center gap-1"
+                              >
+                                {copiedGameId === g.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                                {copiedGameId === g.id ? 'Copied' : 'Copy PGN'}
+                              </button>
+                              {onOpenGameInAnalysis && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const parsed = parsePgn(g.pgn);
+                                    onOpenGameInAnalysis({
+                                      moves: parsed.moves,
+                                      fens: parsed.fens,
+                                      variant: g.variant,
+                                    });
+                                  }}
+                                  className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1"
+                                >
+                                  <Microscope className="w-3.5 h-3.5" />
+                                  Analyze
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Tournament Lobby Chat with Host Moderator Controls */}
                 {lobbyTab === 'chat' && (
                   <div className="space-y-3">
-                    <div className="h-52 overflow-y-auto thin-scroll space-y-2 p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800">
-                      {activeLobbyMessages.map((m) => (
-                        <div key={m.id} className="text-xs leading-relaxed">
-                          <span className="font-mono text-[10px] text-stone-400 mr-1.5">
-                            [{m.time}]
-                          </span>
-                          <span className="font-semibold text-stone-900 dark:text-zinc-100 mr-1.5">
-                            {m.author}:
-                          </span>
-                          <span className="text-stone-700 dark:text-zinc-300">{m.text}</span>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {['glhf!', 'Great round!', 'Berserk time!'].map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => sendLobbyChat(preset)}
-                          className="px-2.5 py-1 rounded border border-stone-200 dark:border-zinc-700 text-[11px] font-medium text-stone-600 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800"
-                        >
-                          {preset}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') sendLobbyChat();
-                        }}
-                        placeholder="Message tournament lobby..."
-                        className="flex-1 px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs text-stone-900 dark:text-zinc-100"
-                      />
+                    <div className="flex items-center justify-between text-[11px] text-stone-500 dark:text-zinc-400">
+                      <span>Lobby Discussion</span>
                       <button
                         type="button"
-                        onClick={() => sendLobbyChat()}
-                        className="px-3.5 py-2 rounded-lg bg-stone-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        onClick={() =>
+                          setChatLockedMap((prev) => ({
+                            ...prev,
+                            [activeTournament.id]: !prev[activeTournament.id],
+                          }))
+                        }
+                        className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 font-semibold flex items-center gap-1 hover:bg-stone-100 dark:hover:bg-zinc-800"
                       >
-                        <Send className="w-3.5 h-3.5" />
-                        Send
+                        {chatLockedMap[activeTournament.id] ? (
+                          <>
+                            <Unlock className="w-3 h-3 text-emerald-600" />
+                            Unlock Chat
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3 h-3 text-amber-500" />
+                            Lock Chat (Mod)
+                          </>
+                        )}
                       </button>
                     </div>
+                    <div className="h-52 overflow-y-auto thin-scroll space-y-2 p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800">
+                      {activeLobbyMessages
+                        .filter((m) => !mutedAuthors[m.author])
+                        .map((m) => (
+                          <div key={m.id} className="text-xs leading-relaxed flex items-start justify-between gap-2 group">
+                            <div>
+                              <span className="font-mono text-[10px] text-stone-400 mr-1.5">
+                                [{m.time}]
+                              </span>
+                              <span className="font-semibold text-stone-900 dark:text-zinc-100 mr-1.5">
+                                {m.author}:
+                              </span>
+                              <span className="text-stone-700 dark:text-zinc-300">{m.text}</span>
+                            </div>
+                            <div className="flex items-center gap-1 opacity-70 hover:opacity-100 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setMutedAuthors((prev) => ({ ...prev, [m.author]: true }))}
+                                className="p-0.5 text-stone-400 hover:text-amber-600"
+                                title={`Timeout / Mute ${m.author}`}
+                              >
+                                <Ban className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setChatByTournament((prev) => ({
+                                    ...prev,
+                                    [activeTournament.id]: (prev[activeTournament.id] || []).filter(
+                                      (msg) => msg.id !== m.id
+                                    ),
+                                  }))
+                                }
+                                className="p-0.5 text-stone-400 hover:text-red-500"
+                                title="Delete message"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                    {chatLockedMap[activeTournament.id] ? (
+                      <div className="text-xs text-amber-600 dark:text-amber-400 font-medium">
+                        Lobby chat is locked by a tournament moderator.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {['glhf!', 'Great round!', 'Berserk time!'].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => sendLobbyChat(preset)}
+                              className="px-2.5 py-1 rounded border border-stone-200 dark:border-zinc-700 text-[11px] font-medium text-stone-600 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800"
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={chatInput}
+                            onChange={(e) => setChatInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') sendLobbyChat();
+                            }}
+                            placeholder="Message tournament lobby..."
+                            className="flex-1 px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs text-stone-900 dark:text-zinc-100"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => sendLobbyChat()}
+                            className="px-3.5 py-2 rounded-lg bg-stone-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            Send
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -2317,6 +3230,71 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 )}
               </div>
 
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-stone-600 dark:text-zinc-400 mb-1">
+                    Min Elo
+                  </label>
+                  <input
+                    type="number"
+                    value={newMinRating}
+                    onChange={(e) => setNewMinRating(e.target.value)}
+                    placeholder="None"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-stone-600 dark:text-zinc-400 mb-1">
+                    Max Elo
+                  </label>
+                  <input
+                    type="number"
+                    value={newMaxRating}
+                    onChange={(e) => setNewMaxRating(e.target.value)}
+                    placeholder="None"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-stone-600 dark:text-zinc-400 mb-1">
+                    Schedule Tag
+                  </label>
+                  <select
+                    value={newScheduleTag}
+                    onChange={(e) => setNewScheduleTag(e.target.value as 'Titled' | 'Shield' | 'Marathon' | 'Daily' | 'Custom')}
+                    className="w-full px-2 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
+                  >
+                    {['Custom', 'Daily', 'Titled', 'Shield', 'Marathon'].map((tag) => (
+                      <option key={tag} value={tag}>{tag}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-stone-600 dark:text-zinc-400 mb-1">
+                    {newFormat === 'team_battle' ? 'Team Top Cap' : 'Password (Opt)'}
+                  </label>
+                  {newFormat === 'team_battle' ? (
+                    <select
+                      value={newTeamCap}
+                      onChange={(e) => setNewTeamCap(Number(e.target.value))}
+                      className="w-full px-2 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs font-mono"
+                    >
+                      {[3, 5, 10, 20].map((c) => (
+                        <option key={c} value={c}>Top {c}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Open"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
+                    />
+                  )}
+                </div>
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100 dark:border-zinc-800">
                 <button
                   type="button"
@@ -2335,6 +3313,63 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Private Tournament Entry Password Modal */}
+      {passwordModalTarget && (
+        <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-stone-900 dark:text-zinc-100 flex items-center gap-1.5">
+                <KeyRound className="w-4 h-4 text-amber-500" />
+                Enter Tournament Password
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPasswordModalTarget(null)}
+                className="p-1 text-stone-400 hover:text-stone-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-stone-500 dark:text-zinc-400">
+              {passwordModalTarget.name} is private. Enter the host password to join pairings.
+            </p>
+            <input
+              type="password"
+              value={passwordEntry}
+              onChange={(e) => setPasswordEntry(e.target.value)}
+              placeholder="Tournament entry password..."
+              className="w-full px-3 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPasswordModalTarget(null)}
+                className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const expected = passwordByTournament[passwordModalTarget.id] || '';
+                  if (passwordEntry.trim() && (!expected || passwordEntry.trim() === expected)) {
+                    setUnlockedPrivateIds((prev) => ({ ...prev, [passwordModalTarget.id]: true }));
+                    const target = passwordModalTarget;
+                    setPasswordModalTarget(null);
+                    void toggleJoin(target, true);
+                  } else {
+                    setStatusNotice('Incorrect tournament password.');
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
+              >
+                Unlock & Join
+              </button>
+            </div>
           </div>
         </div>
       )}

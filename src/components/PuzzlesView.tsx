@@ -47,6 +47,7 @@ import { CoordinatesTrainer } from './CoordinatesTrainer';
 import { PracticeTrainer } from './PracticeTrainer';
 import { PuzzleTrainingModes, ExtendedTrainingMode } from './PuzzleTrainingModes';
 import { TrainingExtraModes, ExtraTrainingMode } from './TrainingExtraModes';
+import { TrainingDrillsPlus } from './TrainingDrillsPlus';
 import {
   DailyLeaderboard,
   DailyLeaderboardEntry,
@@ -60,6 +61,7 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -67,6 +69,7 @@ import {
   Coins,
   Crown,
   Eye,
+  Flag,
   Flame,
   GraduationCap,
   HelpCircle,
@@ -77,7 +80,14 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Share2,
   Shuffle,
+  SkipForward,
+  Sparkles,
+  Star,
+  Target,
+  ThumbsDown,
+  ThumbsUp,
   Timer,
   Trophy,
   Zap,
@@ -101,6 +111,7 @@ interface PuzzlesViewProps {
 type PuzzleSubTab =
   | 'daily'
   | 'tactics'
+  | 'drills-plus'
   | 'history'
   | 'woodpecker'
   | 'guess'
@@ -144,7 +155,25 @@ interface SolvedPuzzleHistoryEntry {
 }
 
 const SOLVED_HISTORY_STORAGE_KEY = 'caissa_solved_puzzle_history_v1';
+const THEME_STATS_STORAGE_KEY = 'caissa_puzzle_theme_stats_v1';
+const DAILY_CACHE_STORAGE_KEY = 'caissa_daily_puzzle_cache_v1';
 const MAX_SOLVED_HISTORY = 20;
+
+function formatNextDailyCountdown(now = new Date()): string {
+  const nextMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    0,
+    0,
+    0
+  );
+  const diffSec = Math.max(0, Math.floor((nextMidnight.getTime() - now.getTime()) / 1000));
+  const hrs = String(Math.floor(diffSec / 3600)).padStart(2, '0');
+  const mins = String(Math.floor((diffSec % 3600) / 60)).padStart(2, '0');
+  const secs = String(diffSec % 60).padStart(2, '0');
+  return `${hrs}:${mins}:${secs}`;
+}
 
 interface BlitzPreset {
   id: string;
@@ -168,7 +197,32 @@ const FEATURED_TACTICAL_THEMES = [
   'Back Rank Mate',
   'Deflection',
   'Sacrifice',
+  'Smothered Mate',
+  'Zugzwang',
+  'X-Ray',
+  'Underpromotion',
+  'Trapped Piece',
+  'Interference',
 ] as const;
+
+function countFenPieces(fen: string): number {
+  const boardPart = fen.split(' ')[0] || '';
+  let count = 0;
+  for (const ch of boardPart) {
+    if (/[prnbqkPRNBQK]/.test(ch)) count++;
+  }
+  return count;
+}
+
+function getPuzzlePhase(p: Puzzle): 'opening' | 'middlegame' | 'endgame' {
+  const lowThemes = p.themes.map((t) => t.toLowerCase());
+  if (lowThemes.some((t) => t.includes('endgame'))) return 'endgame';
+  if (lowThemes.some((t) => t.includes('opening'))) return 'opening';
+  const pc = countFenPieces(p.fen);
+  if (pc >= 28) return 'opening';
+  if (pc <= 12) return 'endgame';
+  return 'middlegame';
+}
 
 function formatDurationMs(ms: number): string {
   const safe = Math.max(0, ms);
@@ -268,9 +322,14 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     }
   });
 
-  // Daily Puzzle state (external feed or curated challenge list + extra XP)
-  const todayKey = useMemo(() => formatLocalDateKey(new Date()), []);
-  const [selectedDailyDate, setSelectedDailyDate] = useState<string>(todayKey);
+  // Daily Puzzle state (single challenge per 24h cycle + external/curated feed + extra XP)
+  const [todayKey, setTodayKey] = useState<string>(() => formatLocalDateKey(new Date()));
+  const [nextDailyCountdown, setNextDailyCountdown] = useState<string>(() =>
+    formatNextDailyCountdown(new Date())
+  );
+  const [selectedDailyDate, setSelectedDailyDate] = useState<string>(() =>
+    formatLocalDateKey(new Date())
+  );
   const [dailyPreferLocal, setDailyPreferLocal] = useState<boolean>(false);
   const [dailyFetchLoading, setDailyFetchLoading] = useState<boolean>(false);
   const [dailyFetchNonce, setDailyFetchNonce] = useState<number>(0);
@@ -279,6 +338,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     sourceKind: 'external' | 'curated';
     bonusXp: number;
     bonusCoins: number;
+    nextRefreshAt?: number;
     puzzle: DailyPuzzleEntry;
   } | null>(null);
   const [solvedDailyDates, setSolvedDailyDates] = useState<string[]>(() => {
@@ -299,11 +359,61 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
   });
   const [dailyHintStep, setDailyHintStep] = useState<boolean>(false);
 
+  // Live 24-hour countdown timer & automatic rollover when a new day starts
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const now = new Date();
+      setNextDailyCountdown(formatNextDailyCountdown(now));
+      const latestKey = formatLocalDateKey(now);
+      if (latestKey !== todayKey) {
+        setTodayKey(latestKey);
+        setSelectedDailyDate((prev) => (prev === todayKey ? latestKey : prev));
+        setDailyFetchNonce((n) => n + 1);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [todayKey]);
+
   useEffect(() => {
     let cancelled = false;
+    const cacheKey = `${selectedDailyDate}:${dailyPreferLocal ? 'local' : 'ext'}`;
+
+    if (dailyFetchNonce === 0) {
+      try {
+        const rawCache = localStorage.getItem(DAILY_CACHE_STORAGE_KEY);
+        if (rawCache) {
+          const parsed = JSON.parse(rawCache) as Record<
+            string,
+            {
+              savedDay: string;
+              data: {
+                date: string;
+                sourceKind: 'external' | 'curated';
+                bonusXp: number;
+                bonusCoins: number;
+                nextRefreshAt?: number;
+                puzzle: DailyPuzzleEntry;
+              };
+            }
+          >;
+          const hit = parsed?.[cacheKey];
+          if (hit && hit.savedDay === todayKey && hit.data?.puzzle) {
+            setFetchedDaily(hit.data);
+            setDailyFetchLoading(false);
+            return () => {
+              cancelled = true;
+            };
+          }
+        }
+      } catch {
+        // Ignore storage read errors
+      }
+    }
+
     setDailyFetchLoading(true);
     const sourceParam = dailyPreferLocal ? '&source=local' : '';
-    fetch(`/api/puzzles/daily?date=${encodeURIComponent(selectedDailyDate)}${sourceParam}`)
+    const refreshParam = dailyFetchNonce > 0 ? '&refresh=1' : '';
+    fetch(`/api/puzzles/daily?date=${encodeURIComponent(selectedDailyDate)}${sourceParam}${refreshParam}`)
       .then((r) => (r.ok ? r.json() : null))
       .then(
         (
@@ -312,11 +422,31 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
             sourceKind: 'external' | 'curated';
             bonusXp: number;
             bonusCoins: number;
+            nextRefreshAt?: number;
             puzzle: DailyPuzzleEntry;
           } | null
         ) => {
           if (cancelled || !data?.puzzle) return;
           setFetchedDaily(data);
+          try {
+            const existingRaw = localStorage.getItem(DAILY_CACHE_STORAGE_KEY);
+            const existing = existingRaw ? JSON.parse(existingRaw) : {};
+            const pruned: Record<string, unknown> = {
+              [cacheKey]: { savedDay: todayKey, data },
+            };
+            // Keep up to 7 recent cached day entries
+            if (existing && typeof existing === 'object') {
+              Object.entries(existing)
+                .filter(([k]) => k !== cacheKey)
+                .slice(0, 6)
+                .forEach(([k, v]) => {
+                  pruned[k] = v;
+                });
+            }
+            localStorage.setItem(DAILY_CACHE_STORAGE_KEY, JSON.stringify(pruned));
+          } catch {
+            // Ignore storage quota errors
+          }
         }
       )
       .catch(() => {
@@ -328,7 +458,23 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedDailyDate, dailyPreferLocal, dailyFetchNonce]);
+  }, [selectedDailyDate, dailyPreferLocal, dailyFetchNonce, todayKey]);
+
+  const recentDailyStrip = useMemo(() => {
+    const [y, m, d] = todayKey.split('-').map((n) => parseInt(n, 10));
+    const days: { dateKey: string; weekday: string; dayNum: string; solved: boolean }[] = [];
+    for (let offset = -6; offset <= 0; offset++) {
+      const dt = new Date(y, m - 1, d + offset);
+      const key = formatLocalDateKey(dt);
+      days.push({
+        dateKey: key,
+        weekday: dt.toLocaleDateString(undefined, { weekday: 'narrow' }),
+        dayNum: String(dt.getDate()),
+        solved: solvedDailyDates.includes(key),
+      });
+    }
+    return days;
+  }, [todayKey, solvedDailyDates]);
 
   const localDailySelection = useMemo(
     () => getDailyPuzzleForDate(selectedDailyDate),
@@ -450,10 +596,30 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     );
   };
 
-  // Difficulty Filter, Theme Filter & Complexity Sort state (fetches dynamically from /api/puzzles)
+  // Difficulty Filter, Theme Filter, Granular Filters & URL Query Sync
+  const initialQuery = useMemo(() => {
+    try {
+      return new URLSearchParams(window.location.search);
+    } catch {
+      return new URLSearchParams();
+    }
+  }, []);
   const [difficultyFilter, setDifficultyFilter] = useState<PuzzleDifficulty>('all');
-  const [themeFilter, setThemeFilter] = useState<string>('all');
+  const [themeFilter, setThemeFilter] = useState<string>(() => initialQuery.get('theme') || 'all');
+  const [phaseFilter, setPhaseFilter] = useState<'all' | 'opening' | 'middlegame' | 'endgame'>(
+    () => (initialQuery.get('phase') as 'all' | 'opening' | 'middlegame' | 'endgame') || 'all'
+  );
+  const [lengthFilter, setLengthFilter] = useState<'all' | 'mate1' | 'short' | 'long'>(
+    () => (initialQuery.get('len') as 'all' | 'mate1' | 'short' | 'long') || 'all'
+  );
+  const [relDiffFilter, setRelDiffFilter] = useState<'none' | '-600' | '-300' | '0' | '+300' | '+600'>(
+    () => (initialQuery.get('rel') as 'none' | '-600' | '-300' | '0' | '+300' | '+600') || 'none'
+  );
+  const [openingTagFilter, setOpeningTagFilter] = useState<string>('all');
+  const [tcTagFilter, setTcTagFilter] = useState<string>('all');
+  const [copiedFilterUrl, setCopiedFilterUrl] = useState(false);
   const [sortOrder, setSortOrder] = useState<PuzzleSortOrder>('rating-asc');
+  const [voteStats, setVoteStats] = useState<Record<string, { up: number; down: number; reports: number; myVote: string | null }>>({});
   const [puzzleAttemptHistory, setPuzzleAttemptHistory] = useState<PuzzleHistoryEntry[]>(() => {
     try {
       const raw = localStorage.getItem('caissa_puzzle_history_v1');
@@ -511,6 +677,73 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     hard: CURATED_PUZZLES.filter((p) => getPuzzleDifficulty(p.rating) === 'hard').length,
   }));
   const [puzzlesLoading, setPuzzlesLoading] = useState(false);
+
+  const [blindspotOnly, setBlindspotOnly] = useState<boolean>(false);
+  const [themeStats, setThemeStats] = useState<Record<string, { solved: number; failed: number }>>(() => {
+    try {
+      const raw = localStorage.getItem(THEME_STATS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+      // Seed from existing attempt history if present
+      const histRaw = localStorage.getItem('caissa_puzzle_history_v1');
+      if (histRaw) {
+        const hist: PuzzleHistoryEntry[] = JSON.parse(histRaw);
+        const seeded: Record<string, { solved: number; failed: number }> = {};
+        for (const h of hist) {
+          for (const th of h.themes || []) {
+            if (!seeded[th]) seeded[th] = { solved: 0, failed: 0 };
+            if (h.solved) seeded[th].solved += 1;
+            else seeded[th].failed += 1;
+          }
+        }
+        return seeded;
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_STATS_STORAGE_KEY, JSON.stringify(themeStats));
+    } catch {
+      // ignore
+    }
+  }, [themeStats]);
+
+  const recordThemeAttempt = (themes: string[], solved: boolean) => {
+    if (!themes || themes.length === 0) return;
+    setThemeStats((prev) => {
+      const next = { ...prev };
+      for (const th of themes) {
+        const cur = next[th] || { solved: 0, failed: 0 };
+        next[th] = {
+          solved: cur.solved + (solved ? 1 : 0),
+          failed: cur.failed + (solved ? 0 : 1),
+        };
+      }
+      return next;
+    });
+  };
+
+  const weaknessRanking = useMemo(() => {
+    return Object.entries(themeStats)
+      .map(([theme, st]) => {
+        const total = st.solved + st.failed;
+        const accuracy = total > 0 ? Math.round((st.solved / total) * 100) : 100;
+        return { theme, solved: st.solved, failed: st.failed, total, accuracy };
+      })
+      .filter((r) => r.total > 0)
+      .sort((a, b) => a.accuracy - b.accuracy || b.failed - a.failed || b.total - a.total);
+  }, [themeStats]);
+
+  const topWeakThemes = useMemo(() => {
+    const flagged = weaknessRanking.filter((w) => w.accuracy < 80 || w.failed > 0);
+    return (flagged.length > 0 ? flagged : weaknessRanking).slice(0, 3).map((w) => w.theme);
+  }, [weaknessRanking]);
 
   useEffect(() => {
     try {
@@ -631,10 +864,69 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     };
   }, [sourceFilter, userGamePuzzles, customPuzzles, themeFilter, puzzleCounts]);
 
+  const [puzzleRating, setPuzzleRating] = useState(1450);
+
+  // Sync Tactics filter URL query string cleanly
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (themeFilter !== 'all') url.searchParams.set('theme', themeFilter);
+      else url.searchParams.delete('theme');
+      if (phaseFilter !== 'all') url.searchParams.set('phase', phaseFilter);
+      else url.searchParams.delete('phase');
+      if (lengthFilter !== 'all') url.searchParams.set('len', lengthFilter);
+      else url.searchParams.delete('len');
+      if (relDiffFilter !== 'none') url.searchParams.set('rel', relDiffFilter);
+      else url.searchParams.delete('rel');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore
+    }
+  }, [themeFilter, phaseFilter, lengthFilter, relDiffFilter]);
+
+  const userOpeningTags = useMemo(() => {
+    const s = new Set<string>();
+    userGamePuzzles.forEach((p) => {
+      if (p.openingTag) s.add(p.openingTag);
+    });
+    return Array.from(s);
+  }, [userGamePuzzles]);
+
+  const userTcTags = useMemo(() => {
+    const s = new Set<string>();
+    userGamePuzzles.forEach((p) => {
+      if (p.timeControlTag) s.add(p.timeControlTag);
+    });
+    return Array.from(s);
+  }, [userGamePuzzles]);
+
   const allPuzzles = useMemo(() => {
-    const filterItem = (p: Puzzle) =>
-      (difficultyFilter === 'all' || getPuzzleDifficulty(p.rating) === difficultyFilter) &&
-      matchesTheme(p, themeFilter);
+    const weakSet = new Set(topWeakThemes.map((t) => t.toLowerCase()));
+    const relTarget = relDiffFilter !== 'none' ? puzzleRating + Number(relDiffFilter) : null;
+    const filterItem = (p: Puzzle) => {
+      if (difficultyFilter !== 'all' && getPuzzleDifficulty(p.rating) !== difficultyFilter) {
+        return false;
+      }
+      if (!matchesTheme(p, themeFilter)) return false;
+      if (phaseFilter !== 'all' && getPuzzlePhase(p) !== phaseFilter) return false;
+      if (lengthFilter !== 'all') {
+        const playerMoves = Math.ceil(p.solutionUci.length / 2);
+        if (lengthFilter === 'mate1' && playerMoves !== 1) return false;
+        if (lengthFilter === 'short' && playerMoves !== 2) return false;
+        if (lengthFilter === 'long' && playerMoves < 3) return false;
+      }
+      if (relTarget !== null && Math.abs(p.rating - relTarget) > 220) {
+        return false;
+      }
+      if (sourceFilter === 'user') {
+        if (openingTagFilter !== 'all' && p.openingTag !== openingTagFilter) return false;
+        if (tcTagFilter !== 'all' && p.timeControlTag !== tcTagFilter) return false;
+      }
+      if (blindspotOnly && weakSet.size > 0) {
+        return p.themes.some((th) => weakSet.has(th.toLowerCase()));
+      }
+      return true;
+    };
 
     const filteredUser = userGamePuzzles.filter(filterItem);
     const filteredCustom = customPuzzles.filter(filterItem);
@@ -654,17 +946,41 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       return [...base].sort((a, b) => b.rating - a.rating);
     }
     return base;
-  }, [sourceFilter, userGamePuzzles, customPuzzles, fetchedCuratedPuzzles, difficultyFilter, themeFilter, sortOrder]);
+  }, [
+    sourceFilter,
+    userGamePuzzles,
+    customPuzzles,
+    fetchedCuratedPuzzles,
+    difficultyFilter,
+    themeFilter,
+    phaseFilter,
+    lengthFilter,
+    relDiffFilter,
+    puzzleRating,
+    openingTagFilter,
+    tcTagFilter,
+    blindspotOnly,
+    topWeakThemes,
+    sortOrder,
+  ]);
 
   // Shared Puzzle Runner State
   const [puzzleIdx, setPuzzleIdx] = useState(0);
   const [stepIdx, setStepIdx] = useState(0);
   const [boardFen, setBoardFen] = useState<string>(() => CURATED_PUZZLES[0].fen);
   const [feedback, setFeedback] = useState<'idle' | 'correct' | 'wrong' | 'solved'>('idle');
-  const [puzzleRating, setPuzzleRating] = useState(1450);
 
-  // Streak state
-  const [streakCount, setStreakCount] = useState(0);
+  // Persistent Streak state + 1 Free Skip lifeline
+  const savedStreakRun = useMemo(() => {
+    try {
+      const raw = localStorage.getItem('caissa_streak_run_v1');
+      return raw ? (JSON.parse(raw) as { count: number; idx: number; skipUsed: boolean }) : null;
+    } catch {
+      return null;
+    }
+  }, []);
+  const [streakCount, setStreakCount] = useState<number>(() => savedStreakRun?.count || 0);
+  const [streakSkipUsed, setStreakSkipUsed] = useState<boolean>(() => Boolean(savedStreakRun?.skipUsed));
   const [bestStreak, setBestStreak] = useState<number>(() => {
     try {
       return parseInt(localStorage.getItem('caissa_best_streak') || '0', 10) || 0;
@@ -674,11 +990,13 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
   });
   const [streakEnded, setStreakEnded] = useState(false);
 
-  // Storm state
+  // Storm state (multiplier + missed review)
   const [stormActive, setStormActive] = useState(false);
   const [stormTime, setStormTime] = useState(180);
   const [stormScore, setStormScore] = useState(0);
   const [stormCombo, setStormCombo] = useState(0);
+  const [stormMissed, setStormMissed] = useState<Puzzle[]>([]);
+  const stormMultiplier = stormCombo >= 15 ? 4 : stormCombo >= 10 ? 3 : stormCombo >= 5 ? 2 : 1;
 
   // Racer state
   const [racerActive, setRacerActive] = useState(false);
@@ -814,6 +1132,9 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       setFeedback('idle');
       return;
     }
+    if (subTab === 'streak' && savedStreakRun && savedStreakRun.idx > 0 && idx === 0 && !pool) {
+      // Restore saved mid-run puzzle index on first entry to streak tab
+    }
     const safeLen = list.length;
     const normIdx = ((idx % safeLen) + safeLen) % safeLen;
     const puz = list[normIdx] || CURATED_PUZZLES[0];
@@ -821,6 +1142,47 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     setStepIdx(0);
     setBoardFen(puz.fen);
     setFeedback('idle');
+  };
+
+  useEffect(() => {
+    if (subTab !== 'streak') return;
+    try {
+      localStorage.setItem(
+        'caissa_streak_run_v1',
+        JSON.stringify({ count: streakCount, idx: puzzleIdx, skipUsed: streakSkipUsed })
+      );
+    } catch {
+      // ignore
+    }
+  }, [subTab, streakCount, puzzleIdx, streakSkipUsed]);
+
+  const handleVotePuzzle = async (puzzleId: string, vote: 'up' | 'down' | 'report') => {
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Caissa-Username': authUser?.username || prefs.username || 'CaissaPlayer',
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const r = await fetch('/api/puzzles/vote', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ puzzleId, vote }),
+      });
+      if (r.ok) {
+        const data = await r.json();
+        setVoteStats((prev) => ({
+          ...prev,
+          [puzzleId]: {
+            up: data.up,
+            down: data.down,
+            reports: data.reports,
+            myVote: data.myVote,
+          },
+        }));
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const pendingJumpPuzzleIdRef = useRef<string | null>(null);
@@ -839,13 +1201,25 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
         pendingJumpPuzzleIdRef.current = null;
       }
     }
-    loadPuzzleAt(0);
+    if (subTab === 'streak' && savedStreakRun && !streakEnded && savedStreakRun.idx > 0) {
+      loadPuzzleAt(savedStreakRun.idx);
+    } else {
+      loadPuzzleAt(0);
+    }
     setLastSolveMs(null);
     if (subTab !== 'blitz') {
       setBlitzStatus('idle');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subTab, sourceFilter, difficultyFilter, themeFilter, sortOrder, selectedDailyDate, fetchedCuratedPuzzles]);
+  }, [subTab, sourceFilter, difficultyFilter, themeFilter, phaseFilter, lengthFilter, relDiffFilter, openingTagFilter, tcTagFilter, blindspotOnly, sortOrder, selectedDailyDate, fetchedCuratedPuzzles]);
+
+  // Sync Daily Puzzle board immediately when /api/puzzles/daily resolves or rolls over
+  useEffect(() => {
+    if (subTab === 'daily') {
+      loadPuzzleAt(0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subTab, dailySelection.puzzle.id, dailySelection.puzzle.fen]);
 
   // Competitive Solve Stopwatch (ticks while puzzle is active and unsolved)
   useEffect(() => {
@@ -971,6 +1345,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       soundFX.error();
       setFeedback('wrong');
       recordLeaderboardMiss();
+      recordThemeAttempt(activePuzzle.themes, false);
       setPuzzleAttemptHistory((prev) => [
         {
           id: activePuzzle.id,
@@ -985,6 +1360,11 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
 
       if (subTab === 'streak') {
         setStreakEnded(true);
+        try {
+          localStorage.removeItem('caissa_streak_run_v1');
+        } catch {
+          // ignore
+        }
       } else if (subTab === 'blitz') {
         setBlitzWrongCount((w) => w + 1);
         blitzDeadlineRef.current = Math.max(Date.now(), blitzDeadlineRef.current - 3000);
@@ -992,6 +1372,9 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       } else if (subTab === 'storm') {
         setStormCombo(0);
         setStormTime((t) => Math.max(0, t - 5));
+        setStormMissed((prev) =>
+          prev.some((x) => x.id === activePuzzle.id) ? prev : [...prev, activePuzzle]
+        );
         loadPuzzleAt(puzzleIdx + 1);
       } else if (subTab === 'racer') {
         loadPuzzleAt(puzzleIdx + 1);
@@ -1026,6 +1409,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       setStepIdx(nextStep);
       setFeedback('solved');
       recordLeaderboardSolve();
+      recordThemeAttempt(activePuzzle.themes, true);
       onPuzzleSolved?.();
       setPuzzleAttemptHistory((prev) => [
         {
@@ -1140,8 +1524,9 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
         window.setTimeout(() => loadPuzzleAt(puzzleIdx + 1), 500);
       } else if (subTab === 'storm') {
         const nextCombo = stormCombo + 1;
+        const mult = nextCombo >= 15 ? 4 : nextCombo >= 10 ? 3 : nextCombo >= 5 ? 2 : 1;
         setStormCombo(nextCombo);
-        setStormScore((s) => s + 1);
+        setStormScore((s) => s + mult);
         if (nextCombo % 5 === 0) setStormTime((t) => t + 4);
         window.setTimeout(() => loadPuzzleAt(puzzleIdx + 1), 350);
       } else if (subTab === 'racer') {
@@ -1200,6 +1585,15 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
   });
   const [lessonHintVisible, setLessonHintVisible] = useState(false);
   const [lessonStatus, setLessonStatus] = useState<'idle' | 'success' | 'retry'>('idle');
+  const [lessonWrongAttempts, setLessonWrongAttempts] = useState(0);
+  const [lessonStars, setLessonStars] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('caissa_lesson_stars_v1');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
 
   const currentModule = CHESS_LESSONS[activeLessonIdx] || CHESS_LESSONS[0];
   const currentStep = currentModule.steps[activeLessonStepIdx] || currentModule.steps[0];
@@ -1209,6 +1603,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     setLessonFen(currentStep.fen);
     setLessonStatus('idle');
     setLessonHintVisible(false);
+    setLessonWrongAttempts(0);
   }, [currentStep]);
 
   const lessonState = useMemo(() => parseFen(lessonFen, 'standard'), [lessonFen]);
@@ -1223,6 +1618,17 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       setLessonFen(toFen(res.next));
       setLessonStatus('success');
       soundFX.victory();
+      const earnedStars = lessonWrongAttempts === 0 ? 3 : lessonWrongAttempts === 1 ? 2 : 1;
+      setLessonStars((prev) => {
+        const best = Math.max(prev[currentStep.id] || 0, earnedStars);
+        const next = { ...prev, [currentStep.id]: best };
+        try {
+          localStorage.setItem('caissa_lesson_stars_v1', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
       if (!completedLessons.includes(currentStep.id)) {
         const nextComp = [...completedLessons, currentStep.id];
         setCompletedLessons(nextComp);
@@ -1230,6 +1636,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       }
     } else {
       soundFX.error();
+      setLessonWrongAttempts((w) => w + 1);
       setLessonStatus('retry');
     }
   };
@@ -1241,6 +1648,11 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
   const [endgameFen, setEndgameFen] = useState<string>(initialEndgame.fen);
   const [endgameNote, setEndgameNote] = useState<string>(initialEndgame.note);
   const [endgameMovesCount, setEndgameMovesCount] = useState<number>(0);
+  const [endgameMoveQuality, setEndgameMoveQuality] = useState<{
+    label: string;
+    detail: string;
+    tone: 'good' | 'warn' | 'bad';
+  } | null>(null);
   const [endgameLastMove, setEndgameLastMove] = useState<{
     from?: [number, number] | null;
     to: [number, number];
@@ -1294,6 +1706,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     setEndgameFen(generated.fen);
     setEndgameNote(generated.note);
     setEndgameMovesCount(0);
+    setEndgameMoveQuality(null);
     setEndgameLastMove(null);
     setEndgameResult(null);
     setEndgameHint(false);
@@ -1307,6 +1720,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     const startSt = parseFen(endgameStartFen, 'standard');
     setEndgameFen(endgameStartFen);
     setEndgameMovesCount(0);
+    setEndgameMoveQuality(null);
     setEndgameLastMove(null);
     setEndgameResult(null);
     setEndgameHint(false);
@@ -1344,10 +1758,37 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     if (endgameResult || endgameThinking) return;
     if (endgameState.turn !== 'w') return;
 
+    const playedUci = moveToUci(mv).toLowerCase();
+    const beforeTb = endgameTablebase;
     const res = makeMove(endgameState, mv);
     const nextFen = toFen(res.next);
     const nextKeys = [...endgamePosKeys, positionKey(res.next)];
     const userLast = { from: mv.from, to: mv.to };
+
+    const afterTb = probeTablebase(res.next);
+    const topUci = beforeTb.bestMoves[0]?.uci?.toLowerCase();
+    // Remember afterTb is from Black's perspective: Win for White => Loss for Black
+    const whiteStillWins = afterTb.wdl === 'Loss';
+    const whiteDroppedWin = beforeTb.wdl === 'Win' && !whiteStillWins;
+    if (whiteDroppedWin) {
+      setEndgameMoveQuality({
+        label: 'DTZ Blunder',
+        detail: `${res.san} gave away the theoretical win (${afterTb.dtzText}). Top was ${beforeTb.bestMoves[0]?.san || 'best'}.`,
+        tone: 'bad',
+      });
+    } else if (playedUci === topUci || beforeTb.bestMoves.slice(0, 2).some((b) => b.uci.toLowerCase() === playedUci)) {
+      setEndgameMoveQuality({
+        label: 'Optimal DTZ',
+        detail: `${res.san} matches tablebase optimal technique.`,
+        tone: 'good',
+      });
+    } else {
+      setEndgameMoveQuality({
+        label: 'Suboptimal',
+        detail: `${res.san} preserves verdict (${beforeTb.wdl}), though ${beforeTb.bestMoves[0]?.san || 'another move'} converts faster.`,
+        tone: 'warn',
+      });
+    }
 
     if (res.san.includes('+') || res.san.includes('#')) soundFX.check();
     else if (mv.captured) soundFX.capture();
@@ -1428,6 +1869,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
           {([
             ['daily', 'Daily Puzzle'],
             ['tactics', 'Tactics'],
+            ['drills-plus', 'Lichess Drills+'],
             ['history', `Puzzle History (${solvedHistory.length})`],
             ['woodpecker', 'Woodpecker Method'],
             ['guess', 'Guess GM / Elo'],
@@ -1451,13 +1893,19 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
               key={id}
               type="button"
               onClick={() => setSubTab(id)}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 subTab === id
                   ? 'bg-white dark:bg-zinc-800 text-stone-900 dark:text-zinc-100 shadow-sm'
                   : 'text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-100'
               }`}
             >
-              {label}
+              <span>{label}</span>
+              {id === 'daily' && !solvedDailyDates.includes(todayKey) && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                  title="New daily puzzle ready today"
+                />
+              )}
             </button>
           ))}
         </div>
@@ -1869,6 +2317,20 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
           onPuzzleSolved={onPuzzleSolved}
           onCustomPuzzleCreated={(p) => setCustomPuzzles((prev) => [p, ...prev])}
         />
+      ) : subTab === 'drills-plus' ? (
+        <TrainingDrillsPlus
+          prefs={prefs}
+          authUser={authUser}
+          authToken={authToken}
+          onRewardXpCoins={onRewardXpCoins}
+          onSelectPuzzleForTactics={(id) => {
+            pendingJumpPuzzleIdRef.current = id;
+            setDifficultyFilter('all');
+            setThemeFilter('all');
+            setSourceFilter('all');
+            setSubTab('tactics');
+          }}
+        />
       ) : subTab === 'practice' ? (
         <PracticeTrainer prefs={prefs} />
       ) : subTab === 'coordinates' ? (
@@ -1981,6 +2443,21 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                   <p className="text-[11px] text-stone-500 dark:text-zinc-400 leading-relaxed">
                     {endgameTablebase.explanation}
                   </p>
+                </div>
+              )}
+
+              {endgameMoveQuality && (
+                <div
+                  className={`p-3 rounded-lg border text-xs ${
+                    endgameMoveQuality.tone === 'good'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+                      : endgameMoveQuality.tone === 'warn'
+                      ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200'
+                      : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-800 dark:text-red-200'
+                  }`}
+                >
+                  <strong className="mr-1.5">{endgameMoveQuality.label}:</strong>
+                  <span>{endgameMoveQuality.detail}</span>
                 </div>
               )}
 
@@ -2121,7 +2598,12 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                         <div className="font-semibold text-stone-900 dark:text-zinc-100">{mod.title}</div>
                         <div className="text-[11px] text-stone-500 dark:text-zinc-400">{mod.category}</div>
                       </div>
-                      {modDone && <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {modDone && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
+                        <span className="font-mono text-[10px] text-amber-500">
+                          {mod.steps.reduce((acc, s) => acc + (lessonStars[s.id] || 0), 0)}/{mod.steps.length * 3}★
+                        </span>
+                      </div>
                     </button>
                   );
                 })}
@@ -2147,9 +2629,19 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
 
           <div className="lg:col-span-3 space-y-4">
             <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-5 space-y-4">
-              <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
-                <GraduationCap className="w-4 h-4" />
-                <span className="text-xs font-semibold">{currentModule.category}</span>
+              <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400">
+                <div className="flex items-center gap-2">
+                  <GraduationCap className="w-4 h-4" />
+                  <span className="text-xs font-semibold">{currentModule.category}</span>
+                </div>
+                <div className="flex items-center gap-0.5 text-amber-500">
+                  {[1, 2, 3].map((st) => (
+                    <Star
+                      key={st}
+                      className={`w-3.5 h-3.5 ${(lessonStars[currentStep.id] || 0) >= st ? 'fill-amber-400 text-amber-500' : 'text-stone-300 dark:text-zinc-700'}`}
+                    />
+                  ))}
+                </div>
               </div>
               <div>
                 <h3 className="text-base font-bold text-stone-900 dark:text-zinc-100">
@@ -2162,7 +2654,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
 
               {lessonStatus === 'success' && (
                 <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-200 font-medium">
-                  Well done! Exercise completed.
+                  Well done! Completed with {lessonWrongAttempts === 0 ? '3/3' : lessonWrongAttempts === 1 ? '2/3' : '1/3'} efficiency stars.
                 </div>
               )}
               {lessonStatus === 'retry' && (
@@ -2375,42 +2867,90 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Date navigation & Daily Streak */}
-                  <div className="flex items-center justify-between p-2.5 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 text-xs">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => shiftDailyDate(-1)}
-                        className="p-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-800 text-stone-600 dark:text-zinc-300"
-                        title="Previous day"
-                      >
-                        <ChevronLeft className="w-4 h-4" />
-                      </button>
-                      <span className="font-mono font-medium text-stone-800 dark:text-zinc-200">
-                        {selectedDailyDate}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => shiftDailyDate(1)}
-                        disabled={isTodaySelected}
-                        className="p-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-800 text-stone-600 dark:text-zinc-300 disabled:opacity-30"
-                        title="Next day"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                      {!isTodaySelected && (
+                  {/* Date navigation, 24h Next Puzzle Countdown & 7-Day Streak Check-in */}
+                  <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setSelectedDailyDate(todayKey)}
-                          className="ml-1 text-emerald-600 dark:text-emerald-400 font-medium hover:underline"
+                          onClick={() => shiftDailyDate(-1)}
+                          className="p-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-800 text-stone-600 dark:text-zinc-300"
+                          title="Previous day"
                         >
-                          Today
+                          <ChevronLeft className="w-4 h-4" />
                         </button>
-                      )}
+                        <span className="font-mono tabular-nums font-medium text-stone-800 dark:text-zinc-200">
+                          {selectedDailyDate}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => shiftDailyDate(1)}
+                          disabled={isTodaySelected}
+                          className="p-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-800 text-stone-600 dark:text-zinc-300 disabled:opacity-30"
+                          title="Next day"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                        {!isTodaySelected && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedDailyDate(todayKey)}
+                            className="ml-1 text-emerald-600 dark:text-emerald-400 font-medium hover:underline"
+                          >
+                            Today
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3 font-mono tabular-nums text-[11px]">
+                        <span className="text-stone-600 dark:text-zinc-400">
+                          Next in{' '}
+                          <strong className="text-emerald-600 dark:text-emerald-400">
+                            {nextDailyCountdown}
+                          </strong>
+                        </span>
+                        <span className="text-stone-600 dark:text-zinc-400">
+                          Streak:{' '}
+                          <strong className="text-stone-900 dark:text-zinc-100">{dailyStreak}d</strong>
+                        </span>
+                      </div>
                     </div>
 
-                    <div className="font-mono text-stone-600 dark:text-zinc-400">
-                      Daily Streak: <strong className="text-stone-900 dark:text-zinc-100">{dailyStreak}</strong>
+                    <div className="grid grid-cols-7 gap-1 pt-1 border-t border-stone-200/80 dark:border-zinc-800">
+                      {recentDailyStrip.map((day) => {
+                        const isSelected = day.dateKey === selectedDailyDate;
+                        const isTodayCell = day.dateKey === todayKey;
+                        return (
+                          <button
+                            key={day.dateKey}
+                            type="button"
+                            onClick={() => setSelectedDailyDate(day.dateKey)}
+                            title={`${day.dateKey}${day.solved ? ' · Solved' : ' · Unsolved'}`}
+                            className={`py-1 px-0.5 rounded border text-center transition-colors ${
+                              isSelected
+                                ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40'
+                                : day.solved
+                                ? 'border-emerald-200 dark:border-emerald-900/70 bg-white dark:bg-zinc-900'
+                                : 'border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                            }`}
+                          >
+                            <div className="text-[10px] text-stone-400 dark:text-zinc-500 leading-none">
+                              {day.weekday}
+                            </div>
+                            <div
+                              className={`text-[11px] font-mono tabular-nums font-semibold mt-0.5 leading-none ${
+                                day.solved
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : isTodayCell
+                                  ? 'text-stone-900 dark:text-zinc-100'
+                                  : 'text-stone-500 dark:text-zinc-400'
+                              }`}
+                            >
+                              {day.solved ? '✓' : day.dayNum}
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -2452,6 +2992,43 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                       </div>
                     </div>
                   )}
+
+                  <div className="flex flex-wrap gap-2 items-center justify-between pt-1 border-t border-stone-100 dark:border-zinc-800">
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => void handleVotePuzzle(dailyEntry.id, 'up')}
+                        className={`px-2 py-1 rounded border flex items-center gap-1 ${
+                          voteStats[dailyEntry.id]?.myVote === 'up'
+                            ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                            : 'border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-400'
+                        }`}
+                      >
+                        <ThumbsUp className="w-3 h-3" />
+                        {voteStats[dailyEntry.id]?.up ?? (dailyEntry.upvotes || 0)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleVotePuzzle(dailyEntry.id, 'down')}
+                        className={`px-2 py-1 rounded border flex items-center gap-1 ${
+                          voteStats[dailyEntry.id]?.myVote === 'down'
+                            ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                            : 'border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-400'
+                        }`}
+                      >
+                        <ThumbsDown className="w-3 h-3" />
+                        {voteStats[dailyEntry.id]?.down ?? (dailyEntry.downvotes || 0)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleVotePuzzle(dailyEntry.id, 'report')}
+                        className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 text-stone-500 dark:text-zinc-400 hover:text-amber-600"
+                        title="Flag broken or ambiguous puzzle"
+                      >
+                        <Flag className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
 
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -2501,26 +3078,114 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                   <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
                     Tactical Training
                   </h2>
-                  <div className="flex gap-1 p-1 bg-stone-100 dark:bg-zinc-800 rounded-lg text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setSourceFilter('all')}
-                      className={`px-2.5 py-1 rounded font-medium whitespace-nowrap shrink-0 ${
-                        sourceFilter === 'all' ? 'bg-white dark:bg-zinc-900 shadow-sm' : 'text-stone-500'
+                      onClick={() => {
+                        setBlindspotOnly((b) => !b);
+                        setThemeFilter('all');
+                        setPuzzleIdx(0);
+                      }}
+                      disabled={topWeakThemes.length === 0 && !blindspotOnly}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-45 ${
+                        blindspotOnly
+                          ? 'border-rose-500 bg-rose-600 text-white'
+                          : 'border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-700 dark:text-zinc-300 hover:bg-stone-50 dark:hover:bg-zinc-800'
                       }`}
+                      title="Filter puzzle queue to your lowest-accuracy tactical motifs"
                     >
-                      All Puzzles
+                      <Target className="w-3.5 h-3.5" />
+                      <span>
+                        {blindspotOnly
+                          ? `Blindspots Active (${topWeakThemes.length})`
+                          : 'Train Blindspots'}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setSourceFilter('user')}
-                      className={`px-2.5 py-1 rounded font-medium whitespace-nowrap shrink-0 ${
-                        sourceFilter === 'user' ? 'bg-white dark:bg-zinc-900 shadow-sm' : 'text-stone-500'
-                      }`}
-                    >
-                      From My Games ({userGamePuzzles.length})
-                    </button>
+                    <div className="flex gap-1 p-1 bg-stone-100 dark:bg-zinc-800 rounded-lg text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setSourceFilter('all')}
+                        className={`px-2.5 py-1 rounded font-medium whitespace-nowrap shrink-0 ${
+                          sourceFilter === 'all' ? 'bg-white dark:bg-zinc-900 shadow-sm' : 'text-stone-500'
+                        }`}
+                      >
+                        All Puzzles
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSourceFilter('user')}
+                        className={`px-2.5 py-1 rounded font-medium whitespace-nowrap shrink-0 ${
+                          sourceFilter === 'user' ? 'bg-white dark:bg-zinc-900 shadow-sm' : 'text-stone-500'
+                        }`}
+                      >
+                        From My Games ({userGamePuzzles.length})
+                      </button>
+                    </div>
                   </div>
+                </div>
+
+                {/* Weakness Radar ("Blindspot Playlist") */}
+                <div className="p-3.5 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400 flex items-center gap-1.5">
+                      <Target className="w-3.5 h-3.5 text-rose-500" />
+                      Weakness Radar
+                    </span>
+                    {topWeakThemes.length > 0 && (
+                      <span className="text-[11px] font-mono tabular-nums text-stone-500 dark:text-zinc-400">
+                        Focus: {topWeakThemes.slice(0, 2).join(', ')}
+                      </span>
+                    )}
+                  </div>
+                  {weaknessRanking.length === 0 ? (
+                    <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+                      Solve or miss tactical puzzles to automatically track motif accuracy and unlock your Blindspot Playlist.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {weaknessRanking.slice(0, 4).map((w) => (
+                        <div key={w.theme} className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBlindspotOnly(false);
+                                setThemeFilter(w.theme);
+                                setPuzzleIdx(0);
+                              }}
+                              className="font-semibold text-stone-800 dark:text-zinc-200 hover:text-emerald-600 dark:hover:text-emerald-400 truncate text-left"
+                              title={`Drill ${w.theme} puzzles`}
+                            >
+                              {w.theme}
+                            </button>
+                            <span
+                              className={`font-mono tabular-nums ${
+                                w.accuracy < 60
+                                  ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                  : w.accuracy < 80
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            >
+                              {w.accuracy}% ({w.solved}/{w.total})
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded bg-stone-200 dark:bg-zinc-800 overflow-hidden">
+                            <div
+                              className={`h-full ${
+                                w.accuracy < 60
+                                  ? 'bg-rose-500'
+                                  : w.accuracy < 80
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-500'
+                              }`}
+                              style={{ width: `${w.accuracy}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Difficulty Filter, Theme Filter & Sort */}
@@ -2657,6 +3322,111 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                         </select>
                       </div>
                     </div>
+
+                    {/* Phase, Length, Relative Rating & Shareable Filter URL */}
+                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                      <select
+                        aria-label="Filter by game phase"
+                        value={phaseFilter}
+                        onChange={(e) => {
+                          setPhaseFilter(e.target.value as 'all' | 'opening' | 'middlegame' | 'endgame');
+                          setPuzzleIdx(0);
+                        }}
+                        className="px-2 py-1 rounded-md border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px]"
+                      >
+                        <option value="all">All Phases</option>
+                        <option value="opening">Opening</option>
+                        <option value="middlegame">Middlegame</option>
+                        <option value="endgame">Endgame</option>
+                      </select>
+                      <select
+                        aria-label="Filter by puzzle length"
+                        value={lengthFilter}
+                        onChange={(e) => {
+                          setLengthFilter(e.target.value as 'all' | 'mate1' | 'short' | 'long');
+                          setPuzzleIdx(0);
+                        }}
+                        className="px-2 py-1 rounded-md border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px]"
+                      >
+                        <option value="all">Any Length</option>
+                        <option value="mate1">1-Move</option>
+                        <option value="short">Short (2)</option>
+                        <option value="long">Long (3+)</option>
+                      </select>
+                      <select
+                        aria-label="Relative difficulty target"
+                        value={relDiffFilter}
+                        onChange={(e) => {
+                          setRelDiffFilter(e.target.value as 'none' | '-600' | '-300' | '0' | '+300' | '+600');
+                          setPuzzleIdx(0);
+                        }}
+                        className="px-2 py-1 rounded-md border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px]"
+                      >
+                        <option value="none">Rel: Off</option>
+                        <option value="-600">Easiest (-600)</option>
+                        <option value="-300">Easier (-300)</option>
+                        <option value="0">Normal (0)</option>
+                        <option value="+300">Harder (+300)</option>
+                        <option value="+600">Hardest (+600)</option>
+                      </select>
+                    </div>
+
+                    {sourceFilter === 'user' && (userOpeningTags.length > 0 || userTcTags.length > 0) && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          aria-label="Filter user puzzles by opening"
+                          value={openingTagFilter}
+                          onChange={(e) => setOpeningTagFilter(e.target.value)}
+                          className="px-2 py-1 rounded-md border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px]"
+                        >
+                          <option value="all">All Openings</option>
+                          {userOpeningTags.map((o) => (
+                            <option key={o} value={o}>{o}</option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="Filter user puzzles by time control"
+                          value={tcTagFilter}
+                          onChange={(e) => setTcTagFilter(e.target.value)}
+                          className="px-2 py-1 rounded-md border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px]"
+                        >
+                          <option value="all">All Time Controls</option>
+                          {userTcTags.map((t) => (
+                            <option key={t} value={t}>{t}</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(window.location.href).catch(() => {});
+                          setCopiedFilterUrl(true);
+                          setTimeout(() => setCopiedFilterUrl(false), 1600);
+                        }}
+                        className="text-[11px] font-medium text-stone-600 dark:text-zinc-400 hover:text-emerald-600 flex items-center gap-1"
+                      >
+                        {copiedFilterUrl ? <Check className="w-3 h-3 text-emerald-600" /> : <Share2 className="w-3 h-3" />}
+                        {copiedFilterUrl ? 'Copied Filter URL' : 'Copy Shareable Filter URL'}
+                      </button>
+                      {(phaseFilter !== 'all' || lengthFilter !== 'all' || relDiffFilter !== 'none') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhaseFilter('all');
+                            setLengthFilter('all');
+                            setRelDiffFilter('none');
+                            setOpeningTagFilter('all');
+                            setTcTagFilter('all');
+                          }}
+                          className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline"
+                        >
+                          Clear Advanced
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-between pt-0.5">
@@ -2778,6 +3548,51 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                         </div>
                       </div>
                     )}
+
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleVotePuzzle(activePuzzle.id, 'up')}
+                          className={`px-2 py-1 rounded border flex items-center gap-1 ${
+                            voteStats[activePuzzle.id]?.myVote === 'up'
+                              ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                              : 'border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-400'
+                          }`}
+                        >
+                          <ThumbsUp className="w-3 h-3" />
+                          {voteStats[activePuzzle.id]?.up ?? (activePuzzle.upvotes || 0)}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleVotePuzzle(activePuzzle.id, 'down')}
+                          className={`px-2 py-1 rounded border flex items-center gap-1 ${
+                            voteStats[activePuzzle.id]?.myVote === 'down'
+                              ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                              : 'border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-400'
+                          }`}
+                        >
+                          <ThumbsDown className="w-3 h-3" />
+                          {voteStats[activePuzzle.id]?.down ?? (activePuzzle.downvotes || 0)}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleVotePuzzle(activePuzzle.id, 'report')}
+                          className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 text-stone-500 dark:text-zinc-400 hover:text-amber-600"
+                          title="Report broken puzzle"
+                        >
+                          <Flag className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('drills-plus')}
+                        className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        Weekly Top Showcase
+                      </button>
+                    </div>
 
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -3026,6 +3841,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                         type="button"
                         onClick={() => {
                           setStreakCount(0);
+                          setStreakSkipUsed(false);
                           setStreakEnded(false);
                           loadPuzzleAt(0);
                         }}
@@ -3036,9 +3852,23 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <p className="text-xs text-stone-600 dark:text-zinc-400">
-                    Solve puzzles of increasing difficulty consecutively without a single error.
-                  </p>
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-stone-600 dark:text-zinc-400">
+                      Solve puzzles of increasing difficulty consecutively without a single error. Mid-run progress saves automatically.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={streakSkipUsed}
+                      onClick={() => {
+                        setStreakSkipUsed(true);
+                        loadPuzzleAt(puzzleIdx + 1);
+                      }}
+                      className="w-full py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40"
+                    >
+                      <SkipForward className="w-3.5 h-3.5" />
+                      {streakSkipUsed ? 'Free Skip Used (0 left)' : 'Use Free Skip Lifeline (1 left)'}
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -3052,6 +3882,9 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                     <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
                       Puzzle Storm (3:00)
                     </h2>
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-mono text-[11px] font-bold">
+                      {stormMultiplier}x Mult
+                    </span>
                   </div>
                   <span className="font-mono text-lg font-bold text-stone-900 dark:text-zinc-100">
                     {Math.floor(stormTime / 60)}:{(stormTime % 60).toString().padStart(2, '0')}
@@ -3060,17 +3893,17 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 text-center">
-                    <div className="text-xs text-stone-500 dark:text-zinc-400">Solved</div>
+                    <div className="text-xs text-stone-500 dark:text-zinc-400">Points</div>
                     <div className="text-2xl font-mono font-bold text-emerald-600">{stormScore}</div>
                   </div>
                   <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 text-center">
                     <div className="text-xs text-stone-500 dark:text-zinc-400">Combo</div>
-                    <div className="text-2xl font-mono font-bold text-amber-500">{stormCombo}x</div>
+                    <div className="text-2xl font-mono font-bold text-amber-500">{stormCombo} ({stormMultiplier}x)</div>
                   </div>
                 </div>
 
                 <p className="text-xs text-stone-600 dark:text-zinc-400">
-                  Every 5 consecutive solves adds +4 seconds. Wrong moves subtract 5 seconds and reset combo.
+                  Streak combos scale up to 4x points and add +4s every 5 solves. Wrong moves subtract 5 seconds.
                 </p>
 
                 <button
@@ -3078,6 +3911,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                   onClick={() => {
                     setStormScore(0);
                     setStormCombo(0);
+                    setStormMissed([]);
                     setStormTime(180);
                     setStormActive(true);
                     loadPuzzleAt(Math.floor(Math.random() * CURATED_PUZZLES.length));
@@ -3087,6 +3921,35 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                   <Play className="w-4 h-4" />
                   {stormActive ? 'Restart Storm' : 'Start Puzzle Storm'}
                 </button>
+
+                {!stormActive && stormMissed.length > 0 && (
+                  <div className="pt-2 border-t border-stone-200 dark:border-zinc-800 space-y-1.5">
+                    <div className="text-xs font-semibold text-stone-800 dark:text-zinc-200">
+                      Post-Run Missed Puzzles Review ({stormMissed.length})
+                    </div>
+                    <div className="space-y-1 max-h-40 overflow-y-auto thin-scroll">
+                      {stormMissed.map((mp) => (
+                        <div
+                          key={mp.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-stone-50 dark:bg-zinc-950 text-xs"
+                        >
+                          <span className="truncate text-stone-700 dark:text-zinc-300">
+                            {mp.title} ({mp.rating})
+                          </span>
+                          {onOpenInAnalysis && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenInAnalysis(mp.fen)}
+                              className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-medium shrink-0"
+                            >
+                              Analyze
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

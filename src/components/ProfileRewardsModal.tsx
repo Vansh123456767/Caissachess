@@ -31,6 +31,7 @@ import {
   ShoppingBag,
   Sparkles,
   Swords,
+  TrendingUp,
   Trophy,
   X,
 } from 'lucide-react';
@@ -253,6 +254,98 @@ export const ProfileRewardsModal: React.FC<ProfileRewardsModalProps> = ({
                 </p>
               </div>
             </div>
+
+            {/* Compact Elo & Accuracy Trend Strip */}
+            {(userRatings || games.length > 0) && (() => {
+              const eloPts = (userRatings?.history || []).slice(-14).map((h) => h.rating);
+              const fallbackElo = userRatings?.blitz ?? 1600;
+              const pts = eloPts.length > 0 ? eloPts : [fallbackElo];
+              const latestElo = pts[pts.length - 1];
+              const netDelta = pts.length > 1 ? latestElo - pts[0] : 0;
+              const minE = Math.min(...pts) - 15;
+              const maxE = Math.max(...pts) + 15;
+              const spanE = Math.max(30, maxE - minE);
+              const sw = 180;
+              const sh = 42;
+              const linePts = pts
+                .map((r, i) => {
+                  const x = pts.length === 1 ? sw / 2 : 6 + (i / (pts.length - 1)) * (sw - 12);
+                  const y = sh - 6 - ((r - minE) / spanE) * (sh - 12);
+                  return `${x.toFixed(1)},${y.toFixed(1)}`;
+                })
+                .join(' ');
+              const analyzedAcc = [...games]
+                .reverse()
+                .filter((g) => g.accuracy != null)
+                .slice(-10)
+                .map((g) =>
+                  typeof g.accuracy === 'number'
+                    ? g.accuracy
+                    : (g.userColor === 'b' ? g.accuracy!.b : g.accuracy!.w)
+                );
+              const avgAcc =
+                analyzedAcc.length > 0
+                  ? Math.round(analyzedAcc.reduce((a, b) => a + b, 0) / analyzedAcc.length)
+                  : null;
+              return (
+                <div className="p-3.5 rounded-xl bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-zinc-400 flex items-center gap-1">
+                        <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        Elo Sparkline
+                      </div>
+                      <div className="font-mono tabular-nums text-sm font-bold text-stone-900 dark:text-zinc-100 mt-0.5">
+                        {latestElo}{' '}
+                        <span
+                          className={`text-xs ${
+                            netDelta >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-red-500'
+                          }`}
+                        >
+                          ({netDelta >= 0 ? `+${netDelta}` : netDelta})
+                        </span>
+                      </div>
+                    </div>
+                    <svg viewBox={`0 0 ${sw} ${sh}`} className="w-36 h-10 shrink-0">
+                      {pts.length > 1 && (
+                        <polyline
+                          fill="none"
+                          stroke="#10b981"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          points={linePts}
+                        />
+                      )}
+                      {pts.length === 1 && (
+                        <circle cx={sw / 2} cy={sh / 2} r="3.5" fill="#10b981" />
+                      )}
+                    </svg>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 sm:border-l sm:border-stone-200 dark:sm:border-zinc-800 sm:pl-4">
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
+                        Accuracy &amp; Record
+                      </div>
+                      <div className="font-mono tabular-nums text-sm font-bold text-stone-900 dark:text-zinc-100 mt-0.5">
+                        {avgAcc !== null ? `${avgAcc}% avg` : `${games.length} games`}
+                      </div>
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-stone-500 dark:text-zinc-400 text-right">
+                      {progression.gamesWon}W / {progression.gamesPlayed}G
+                      {progression.gamesPlayed > 0 && (
+                        <div className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                          {Math.round((progression.gamesWon / progression.gamesPlayed) * 100)}% win rate
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">

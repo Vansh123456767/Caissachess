@@ -176,6 +176,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
   const [latestReceipt, setLatestReceipt] = useState<PaymentReceipt | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gatewayMode, setGatewayMode] = useState<'live' | 'test' | 'sandbox'>('sandbox');
+  const [webhookConfigured, setWebhookConfigured] = useState<boolean>(false);
 
   useEffect(() => {
     if (open) {
@@ -187,10 +188,11 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       setVerifying(false);
       fetch('/api/payments/config')
         .then((r) => (r.ok ? r.json() : null))
-        .then((cfg: { mode?: 'live' | 'test' | 'sandbox' } | null) => {
+        .then((cfg: { mode?: 'live' | 'test' | 'sandbox'; webhookConfigured?: boolean } | null) => {
           if (cfg?.mode === 'live' || cfg?.mode === 'test' || cfg?.mode === 'sandbox') {
             setGatewayMode(cfg.mode);
           }
+          setWebhookConfigured(Boolean(cfg?.webhookConfigured));
         })
         .catch(() => {
           // Ignore config check errors in static fallback
@@ -624,6 +626,18 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                         ₹{pendingOrder.amountInr.toLocaleString()}.00 INR
                       </span>
                     </div>
+                    <div className="flex justify-between">
+                      <span className="text-stone-500">Webhook Auto-Sync</span>
+                      <span
+                        className={
+                          webhookConfigured
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }
+                      >
+                        {webhookConfigured ? 'HMAC-SHA256 Verified' : 'Client Verify Only'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-end gap-2 pt-1">
@@ -913,6 +927,11 @@ export const PlansModal: React.FC<PlansModalProps> = ({
               : authUser
               ? `Billing synced to "${authUser.username}". Sandbox mode active until RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET are configured.`
               : 'Sandbox mode active until RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET are set in AI Studio Secrets.'}
+            {gatewayMode !== 'sandbox'
+              ? webhookConfigured
+                ? ' · Webhook signature verification active.'
+                : ' · Set RAZORPAY_WEBHOOK_SECRET for async capture confirmation.'
+              : ''}
           </span>
           {!authUser && (
             <button

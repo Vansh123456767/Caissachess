@@ -207,15 +207,30 @@ export function sanToSpoken(san: string): string {
   return text.trim();
 }
 
-export function announceMove(san: string, enabled?: boolean) {
-  if (!enabled || !san || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+export function stopSpeech() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(sanToSpoken(san));
-    utter.rate = 1.15;
+  } catch {
+    // Ignore speech synthesis restrictions
+  }
+}
+
+export function announceAnalysisText(text: string, enabled?: boolean) {
+  if (!enabled || !text || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.rate = 1.1;
     utter.volume = 0.85;
     window.speechSynthesis.speak(utter);
   } catch {
     // Ignore speech synthesis restrictions
   }
 }
+
+export function announceMove(san: string, enabled?: boolean) {
+  if (!enabled || !san || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  announceAnalysisText(sanToSpoken(san), true);
+}
+

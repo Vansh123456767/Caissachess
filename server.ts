@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -33,6 +34,7 @@ import {
 } from './src/engine/chessEngine.ts';
 import type { BoardState, ChessVariant, Move, PieceColor } from './src/types/chess.ts';
 import { isBotAccount } from './src/utils/botFilter.ts';
+import { registerServerFeatures } from './server_features.ts';
 
 dotenv.config();
 
@@ -46,7 +48,8 @@ const SESSION_SECRET =
 // Safe filesystem store confinement
 const DATA_DIR = path.resolve(__dirname, 'data');
 const STORE_FILE = path.resolve(DATA_DIR, 'store.json');
-if (!STORE_FILE.startsWith(DATA_DIR + path.sep)) {
+const DB_FILE = path.resolve(DATA_DIR, 'caissa.db');
+if (!STORE_FILE.startsWith(DATA_DIR + path.sep) || !DB_FILE.startsWith(DATA_DIR + path.sep)) {
   throw new Error('Invalid persistent store path');
 }
 
@@ -160,6 +163,20 @@ interface StoredHallOfFameEntry {
   podium: { rank: 1 | 2 | 3; name: string; isGuest?: boolean; score: number }[];
 }
 
+interface StoredTournamentGame {
+  id: string;
+  tournamentId: string;
+  white: string;
+  black: string;
+  result: '1-0' | '0-1' | '1/2-1/2';
+  reason: string;
+  variant: ChessVariant;
+  timeControl: string;
+  pgn: string;
+  moveCount: number;
+  createdAt: string;
+}
+
 interface StoreData {
   users: StoredUser[];
   visitors: StoredLeaderboardVisitor[];
@@ -169,6 +186,7 @@ interface StoreData {
   customPuzzles: StoredCustomPuzzle[];
   clubs: StoredClub[];
   hallOfFame: StoredHallOfFameEntry[];
+  tournamentGames: StoredTournamentGame[];
 }
 
 const VALID_VARIANTS = new Set([
@@ -253,12 +271,334 @@ function createDefaultClubs(): StoredClub[] {
   ];
 }
 
-function loadStore(): StoreData {
+let sqliteDb: DatabaseSync | null = null;
+
+function getDb(): DatabaseSync {
+  if (sqliteDb) return sqliteDb;
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const db = new DatabaseSync(DB_FILE);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      username_lower TEXT UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      rating INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      plan TEXT NOT NULL,
+      quota_json TEXT NOT NULL,
+      is_bot INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS visitors (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      username_lower TEXT NOT NULL,
+      ratings_json TEXT NOT NULL,
+      is_bot INTEGER NOT NULL DEFAULT 0,
+      last_seen_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS tournaments (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      format TEXT NOT NULL,
+      variant TEXT NOT NULL,
+      time_control TEXT NOT NULL,
+      duration_minutes INTEGER,
+      total_rounds INTEGER,
+      current_round INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      players_json TEXT NOT NULL,
+      owner_id TEXT,
+      created_by TEXT
+    );
+    CREATE TABLE IF NOT EXISTS payments (
+      order_id TEXT PRIMARY KEY,
+      order_token TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      plan TEXT NOT NULL,
+      amount_inr INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      status TEXT NOT NULL,
+      method TEXT,
+      method_label TEXT,
+      receipt_id TEXT,
+      razorpay_order_id TEXT,
+      razorpay_payment_id TEXT,
+      created_at TEXT NOT NULL,
+      paid_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS tournament_global_chat (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT UNIQUE NOT NULL,
+      author TEXT NOT NULL,
+      is_guest INTEGER NOT NULL DEFAULT 0,
+      tournament_tag TEXT,
+      text TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS custom_puzzles (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT UNIQUE NOT NULL,
+      title TEXT NOT NULL,
+      rating INTEGER NOT NULL,
+      themes_json TEXT NOT NULL,
+      fen TEXT NOT NULL,
+      solution_uci_json TEXT NOT NULL,
+      player_color TEXT NOT NULL,
+      author TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS clubs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      members_json TEXT NOT NULL,
+      total_score INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS hall_of_fame (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT UNIQUE NOT NULL,
+      tournament_id TEXT UNIQUE NOT NULL,
+      tournament_name TEXT NOT NULL,
+      format TEXT NOT NULL,
+      completed_at TEXT NOT NULL,
+      podium_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS tournament_games (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT UNIQUE NOT NULL,
+      tournament_id TEXT NOT NULL,
+      white TEXT NOT NULL,
+      black TEXT NOT NULL,
+      result TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      variant TEXT NOT NULL,
+      time_control TEXT NOT NULL,
+      pgn TEXT NOT NULL,
+      move_count INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+  sqliteDb = db;
+  return db;
+}
+
+function safeJsonParse<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string') return fallback;
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveStore(data: StoreData): void {
+  const db = getDb();
+  const clearTables = [
+    'DELETE FROM users',
+    'DELETE FROM visitors',
+    'DELETE FROM tournaments',
+    'DELETE FROM payments',
+    'DELETE FROM tournament_global_chat',
+    'DELETE FROM custom_puzzles',
+    'DELETE FROM clubs',
+    'DELETE FROM hall_of_fame',
+    'DELETE FROM tournament_games',
+  ];
+
+  const insertUser = db.prepare(
+    `INSERT INTO users (id, username, username_lower, password_hash, rating, created_at, plan, quota_json, is_bot)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const insertVisitor = db.prepare(
+    `INSERT INTO visitors (id, username, username_lower, ratings_json, is_bot, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  const insertTournament = db.prepare(
+    `INSERT INTO tournaments (id, name, format, variant, time_control, duration_minutes, total_rounds, current_round, status, players_json, owner_id, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const insertPayment = db.prepare(
+    `INSERT INTO payments (order_id, order_token, user_id, plan, amount_inr, currency, provider, status, method, method_label, receipt_id, razorpay_order_id, razorpay_payment_id, created_at, paid_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const insertChat = db.prepare(
+    `INSERT INTO tournament_global_chat (id, author, is_guest, tournament_tag, text, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  const insertCustomPuzzle = db.prepare(
+    `INSERT INTO custom_puzzles (id, title, rating, themes_json, fen, solution_uci_json, player_color, author, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const insertClub = db.prepare(
+    `INSERT INTO clubs (id, name, description, created_by, members_json, total_score)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  const insertHof = db.prepare(
+    `INSERT INTO hall_of_fame (id, tournament_id, tournament_name, format, completed_at, podium_json)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  const insertTourGame = db.prepare(
+    `INSERT INTO tournament_games (id, tournament_id, white, black, result, reason, variant, time_control, pgn, move_count, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const sql of clearTables) db.exec(sql);
+
+    for (const u of data.users) {
+      insertUser.run(
+        u.id,
+        u.username,
+        u.usernameLower,
+        u.passwordHash,
+        u.rating,
+        u.createdAt,
+        u.plan || 'free',
+        JSON.stringify(normalizeQuotaUsage(u.quota)),
+        u.isBot ? 1 : 0
+      );
     }
-    if (fs.existsSync(STORE_FILE)) {
+
+    for (const v of data.visitors) {
+      insertVisitor.run(
+        v.id,
+        v.username,
+        v.usernameLower,
+        JSON.stringify(v.ratings),
+        v.isBot ? 1 : 0,
+        v.lastSeenAt
+      );
+    }
+
+    for (const t of data.tournaments) {
+      insertTournament.run(
+        t.id,
+        t.name,
+        t.format,
+        t.variant,
+        t.timeControl,
+        t.durationMinutes ?? null,
+        t.totalRounds ?? null,
+        t.currentRound,
+        t.status,
+        JSON.stringify(t.players || []),
+        t.ownerId ?? null,
+        t.createdBy ?? null
+      );
+    }
+
+    for (const p of data.payments) {
+      insertPayment.run(
+        p.orderId,
+        p.orderToken,
+        p.userId,
+        p.plan,
+        p.amountInr,
+        p.currency,
+        p.provider,
+        p.status,
+        p.method ?? null,
+        p.methodLabel ?? null,
+        p.receiptId ?? null,
+        p.razorpayOrderId ?? null,
+        p.razorpayPaymentId ?? null,
+        p.createdAt,
+        p.paidAt ?? null
+      );
+    }
+
+    for (const c of data.tournamentGlobalChat) {
+      insertChat.run(
+        c.id,
+        c.author,
+        c.isGuest ? 1 : 0,
+        c.tournamentTag ?? null,
+        c.text,
+        c.createdAt
+      );
+    }
+
+    for (const cp of data.customPuzzles) {
+      insertCustomPuzzle.run(
+        cp.id,
+        cp.title,
+        cp.rating,
+        JSON.stringify(cp.themes || ['Custom']),
+        cp.fen,
+        JSON.stringify(cp.solutionUci || []),
+        cp.playerColor,
+        cp.author,
+        cp.createdAt
+      );
+    }
+
+    for (const cl of data.clubs) {
+      insertClub.run(
+        cl.id,
+        cl.name,
+        cl.description,
+        cl.createdBy,
+        JSON.stringify(cl.members || []),
+        cl.totalScore
+      );
+    }
+
+    for (const h of data.hallOfFame) {
+      insertHof.run(
+        h.id,
+        h.tournamentId,
+        h.tournamentName,
+        h.format,
+        h.completedAt,
+        JSON.stringify(h.podium || [])
+      );
+    }
+
+    for (const tg of data.tournamentGames) {
+      insertTourGame.run(
+        tg.id,
+        tg.tournamentId,
+        tg.white,
+        tg.black,
+        tg.result,
+        tg.reason,
+        tg.variant,
+        tg.timeControl,
+        tg.pgn,
+        tg.moveCount,
+        tg.createdAt
+      );
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function loadStore(): StoreData {
+  const db = getDb();
+  const countRow = db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM users) +
+         (SELECT COUNT(*) FROM tournaments) +
+         (SELECT COUNT(*) FROM clubs) AS total`
+    )
+    .get() as { total?: number } | undefined;
+
+  if ((countRow?.total || 0) === 0 && fs.existsSync(STORE_FILE)) {
+    try {
       const raw = fs.readFileSync(STORE_FILE, 'utf8');
       const parsed = JSON.parse(raw) as Partial<StoreData>;
       const users = Array.isArray(parsed.users) ? parsed.users : [];
@@ -271,18 +611,13 @@ function loadStore(): StoreData {
         Array.isArray(parsed.tournaments) && parsed.tournaments.length > 0
           ? parsed.tournaments
           : createDefaultTournaments();
-      let strippedLegacyBots = false;
       const tournaments = rawTournaments.map((t) => {
-        const beforeCount = Array.isArray(t.players) ? t.players.length : 0;
         const cleanPlayers = (Array.isArray(t.players) ? t.players : []).filter(
           (p) => Boolean(p.userId) && !isBotAccount(p) && !botUserIds.has(p.userId!)
         );
-        if (cleanPlayers.length !== beforeCount) {
-          strippedLegacyBots = true;
-        }
         return { ...t, players: cleanPlayers };
       });
-      const data: StoreData = {
+      const migrated: StoreData = {
         users,
         visitors: Array.isArray(parsed.visitors) ? parsed.visitors : [],
         tournaments,
@@ -296,15 +631,213 @@ function loadStore(): StoreData {
             ? parsed.clubs
             : createDefaultClubs(),
         hallOfFame: Array.isArray(parsed.hallOfFame) ? parsed.hallOfFame.slice(0, 50) : [],
+        tournamentGames: Array.isArray(parsed.tournamentGames)
+          ? parsed.tournamentGames.slice(0, 500)
+          : [],
       };
-      if (strippedLegacyBots) {
-        saveStore(data);
-      }
-      return data;
+      saveStore(migrated);
+      return migrated;
+    } catch {
+      // Fall through to fresh SQLite seed
     }
-  } catch {
-    // Fallback to clean seeded store
   }
+
+  if ((countRow?.total || 0) > 0) {
+    const users = (db.prepare('SELECT * FROM users').all() as Record<string, unknown>[]).map(
+      (r): StoredUser => ({
+        id: String(r.id),
+        username: String(r.username),
+        usernameLower: String(r.username_lower),
+        passwordHash: String(r.password_hash),
+        rating: Number(r.rating) || 1620,
+        createdAt: String(r.created_at),
+        plan: r.plan === 'pro' || r.plan === 'max' ? r.plan : 'free',
+        quota: normalizeQuotaUsage(safeJsonParse<DailyQuotaUsage | undefined>(r.quota_json, undefined)),
+        isBot: Number(r.is_bot) === 1,
+      })
+    );
+
+    const botUserIds = new Set(
+      users
+        .filter((u) => u.isBot === true || isBotAccount({ username: u.username }))
+        .map((u) => u.id)
+    );
+
+    const visitors = (db.prepare('SELECT * FROM visitors').all() as Record<string, unknown>[]).map(
+      (r): StoredLeaderboardVisitor => ({
+        id: String(r.id),
+        username: String(r.username),
+        usernameLower: String(r.username_lower),
+        ratings: safeJsonParse(r.ratings_json, {
+          bullet: 1540,
+          blitz: 1620,
+          rapid: 1685,
+          classical: 1710,
+          chess960: 1590,
+        }),
+        isBot: Number(r.is_bot) === 1,
+        lastSeenAt: String(r.last_seen_at),
+      })
+    );
+
+    const loadedTournaments = (
+      db.prepare('SELECT * FROM tournaments').all() as Record<string, unknown>[]
+    ).map((r): StoredTournament => {
+      const parsedPlayers = safeJsonParse<StoredTournamentPlayer[]>(r.players_json, []);
+      const cleanPlayers = parsedPlayers.filter(
+        (p) => Boolean(p.userId) && !isBotAccount(p) && !botUserIds.has(p.userId!)
+      );
+      return {
+        id: String(r.id),
+        name: String(r.name),
+        format: r.format === 'swiss' ? 'swiss' : 'arena',
+        variant: String(r.variant),
+        timeControl: String(r.time_control),
+        durationMinutes:
+          typeof r.duration_minutes === 'number' ? r.duration_minutes : undefined,
+        totalRounds: typeof r.total_rounds === 'number' ? r.total_rounds : undefined,
+        currentRound: Number(r.current_round) || 1,
+        status:
+          r.status === 'upcoming' || r.status === 'finished' ? r.status : 'active',
+        players: cleanPlayers,
+        ownerId: typeof r.owner_id === 'string' ? r.owner_id : undefined,
+        createdBy: typeof r.created_by === 'string' ? r.created_by : undefined,
+      };
+    });
+
+    const payments = (db.prepare('SELECT * FROM payments').all() as Record<string, unknown>[]).map(
+      (r): StoredPaymentOrder => ({
+        orderId: String(r.order_id),
+        orderToken: String(r.order_token),
+        userId: String(r.user_id),
+        plan: r.plan === 'max' ? 'max' : 'pro',
+        amountInr: Number(r.amount_inr),
+        currency: 'INR',
+        provider:
+          r.provider === 'razorpay' || r.provider === 'stripe' ? r.provider : 'sandbox',
+        status: r.status === 'paid' ? 'paid' : 'pending',
+        method:
+          r.method === 'upi' ||
+          r.method === 'netbanking' ||
+          r.method === 'card' ||
+          r.method === 'razorpay'
+            ? r.method
+            : undefined,
+        methodLabel: typeof r.method_label === 'string' ? r.method_label : undefined,
+        receiptId: typeof r.receipt_id === 'string' ? r.receipt_id : undefined,
+        razorpayOrderId:
+          typeof r.razorpay_order_id === 'string' ? r.razorpay_order_id : undefined,
+        razorpayPaymentId:
+          typeof r.razorpay_payment_id === 'string' ? r.razorpay_payment_id : undefined,
+        createdAt: String(r.created_at),
+        paidAt: typeof r.paid_at === 'string' ? r.paid_at : undefined,
+      })
+    );
+
+    const tournamentGlobalChat = (
+      db.prepare('SELECT * FROM tournament_global_chat ORDER BY seq ASC').all() as Record<
+        string,
+        unknown
+      >[]
+    ).map(
+      (r): StoredGlobalTournamentChatMessage => ({
+        id: String(r.id),
+        author: String(r.author),
+        isGuest: Number(r.is_guest) === 1,
+        tournamentTag:
+          typeof r.tournament_tag === 'string' ? r.tournament_tag : undefined,
+        text: String(r.text),
+        createdAt: String(r.created_at),
+      })
+    );
+
+    const customPuzzles = (
+      db.prepare('SELECT * FROM custom_puzzles ORDER BY seq ASC').all() as Record<
+        string,
+        unknown
+      >[]
+    ).map(
+      (r): StoredCustomPuzzle => ({
+        id: String(r.id),
+        title: String(r.title),
+        rating: Number(r.rating) || 1500,
+        themes: safeJsonParse<string[]>(r.themes_json, ['Custom']),
+        fen: String(r.fen),
+        solutionUci: safeJsonParse<string[]>(r.solution_uci_json, []),
+        playerColor: r.player_color === 'b' ? 'b' : 'w',
+        author: String(r.author),
+        createdAt: String(r.created_at),
+      })
+    );
+
+    const loadedClubs = (
+      db.prepare('SELECT * FROM clubs').all() as Record<string, unknown>[]
+    ).map(
+      (r): StoredClub => ({
+        id: String(r.id),
+        name: String(r.name),
+        description: String(r.description),
+        createdBy: String(r.created_by),
+        members: safeJsonParse<string[]>(r.members_json, []),
+        totalScore: Number(r.total_score) || 0,
+      })
+    );
+
+    const hallOfFame = (
+      db.prepare('SELECT * FROM hall_of_fame ORDER BY seq ASC').all() as Record<
+        string,
+        unknown
+      >[]
+    ).map(
+      (r): StoredHallOfFameEntry => ({
+        id: String(r.id),
+        tournamentId: String(r.tournament_id),
+        tournamentName: String(r.tournament_name),
+        format:
+          r.format === 'swiss' || r.format === 'knockout' ? r.format : 'arena',
+        completedAt: String(r.completed_at),
+        podium: safeJsonParse(r.podium_json, []),
+      })
+    );
+
+    const tournamentGames = (
+      db.prepare('SELECT * FROM tournament_games ORDER BY seq ASC').all() as Record<
+        string,
+        unknown
+      >[]
+    ).map(
+      (r): StoredTournamentGame => ({
+        id: String(r.id),
+        tournamentId: String(r.tournament_id),
+        white: String(r.white),
+        black: String(r.black),
+        result:
+          r.result === '1-0' || r.result === '0-1' ? r.result : '1/2-1/2',
+        reason: String(r.reason),
+        variant: (VALID_VARIANTS.has(String(r.variant))
+          ? String(r.variant)
+          : 'standard') as ChessVariant,
+        timeControl: String(r.time_control),
+        pgn: String(r.pgn),
+        moveCount: Number(r.move_count) || 0,
+        createdAt: String(r.created_at),
+      })
+    );
+
+    return {
+      users,
+      visitors,
+      tournaments:
+        loadedTournaments.length > 0 ? loadedTournaments : createDefaultTournaments(),
+      payments,
+      tournamentGlobalChat: tournamentGlobalChat.slice(-250),
+      customPuzzles,
+      clubs: loadedClubs.length > 0 ? loadedClubs : createDefaultClubs(),
+      hallOfFame: hallOfFame.slice(0, 50),
+      tournamentGames: tournamentGames.slice(0, 500),
+    };
+  }
+
   const initial: StoreData = {
     users: [],
     visitors: [],
@@ -314,21 +847,10 @@ function loadStore(): StoreData {
     customPuzzles: [],
     clubs: createDefaultClubs(),
     hallOfFame: [],
+    tournamentGames: [],
   };
   saveStore(initial);
   return initial;
-}
-
-function saveStore(data: StoreData): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = path.resolve(DATA_DIR, `store.${crypto.randomUUID()}.tmp`);
-  if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
-    throw new Error('Invalid temp store path');
-  }
-  fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmpFile, STORE_FILE);
 }
 
 const store: StoreData = loadStore();
@@ -693,7 +1215,16 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '100kb' }));
+  app.use(
+    express.json({
+      limit: '256kb',
+      verify: (req: Request & { rawBody?: Buffer }, _res, buf) => {
+        if (req.originalUrl === '/api/payments/webhook') {
+          req.rawBody = buf;
+        }
+      },
+    })
+  );
 
   // ==================== AUTHENTICATION ROUTES ====================
   app.post('/api/auth/register', (req: Request, res: Response) => {
@@ -830,8 +1361,11 @@ async function startServer() {
   function getRazorpayConfig() {
     const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
     const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+    const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
     const validKeyFormat = /^rzp_(live|test)_[A-Za-z0-9]{6,}$/.test(keyId);
     const validSecretFormat = keySecret.length >= 8 && !/^your_|placeholder|example/i.test(keySecret);
+    const webhookConfigured =
+      webhookSecret.length >= 8 && !/^your_|placeholder|example/i.test(webhookSecret);
     const enabled = validKeyFormat && validSecretFormat;
     const isLiveKey = keyId.startsWith('rzp_live_');
     const partial =
@@ -843,7 +1377,7 @@ async function startServer() {
       : isLiveKey
       ? 'live'
       : 'test';
-    return { keyId, keySecret, enabled, partial, mode };
+    return { keyId, keySecret, webhookSecret, webhookConfigured, enabled, partial, mode };
   }
 
   function resolveOptionalAuth(
@@ -867,6 +1401,7 @@ async function startServer() {
     res.json({
       razorpayEnabled: cfg.enabled,
       mode: cfg.mode,
+      webhookConfigured: cfg.webhookConfigured,
     });
   });
 
@@ -1282,6 +1817,117 @@ async function startServer() {
     });
   });
 
+  app.post('/api/payments/webhook', (req: Request & { rawBody?: Buffer }, res: Response) => {
+    const cfg = getRazorpayConfig();
+    if (!cfg.webhookConfigured) {
+      res.status(503).json({
+        error: 'Webhook secret not configured. Set RAZORPAY_WEBHOOK_SECRET in Secrets.',
+      });
+      return;
+    }
+
+    const sigHeader = req.headers['x-razorpay-signature'];
+    const signature = typeof sigHeader === 'string' ? sigHeader.trim().toLowerCase() : '';
+    const rawBody = req.rawBody;
+    if (!signature || !/^[0-9a-f]{64}$/.test(signature) || !rawBody || rawBody.length === 0) {
+      res.status(400).json({ error: 'Missing or invalid webhook signature payload.' });
+      return;
+    }
+
+    const expectedSig = crypto
+      .createHmac('sha256', cfg.webhookSecret)
+      .update(rawBody)
+      .digest('hex');
+    const suppliedBuf = Buffer.from(signature, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (suppliedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(suppliedBuf, expectedBuf)) {
+      res.status(403).json({ error: 'Webhook HMAC signature verification failed.' });
+      return;
+    }
+
+    const event = typeof req.body?.event === 'string' ? req.body.event : '';
+    if (event !== 'payment.captured' && event !== 'order.paid') {
+      res.json({ ok: true, ignoredEvent: event || 'unknown' });
+      return;
+    }
+
+    const payEntity = req.body?.payload?.payment?.entity as
+      | {
+          id?: string;
+          order_id?: string;
+          amount?: number;
+          currency?: string;
+          method?: string;
+          vpa?: string;
+          bank?: string;
+          card?: { network?: string; last4?: string };
+        }
+      | undefined;
+
+    const rzpOrderId = typeof payEntity?.order_id === 'string' ? payEntity.order_id.trim() : '';
+    const rzpPaymentId = typeof payEntity?.id === 'string' ? payEntity.id.trim() : '';
+    if (!rzpOrderId || !rzpPaymentId) {
+      res.status(400).json({ error: 'Webhook missing payment or order reference.' });
+      return;
+    }
+
+    const order = store.payments.find((p) => p.razorpayOrderId === rzpOrderId);
+    if (!order) {
+      res.json({ ok: true, unrecognizedOrder: rzpOrderId });
+      return;
+    }
+
+    if (
+      order.status === 'paid' ||
+      store.payments.some((p) => p.razorpayPaymentId === rzpPaymentId)
+    ) {
+      res.json({ ok: true, idempotent: true, orderId: order.orderId, plan: order.plan });
+      return;
+    }
+
+    if (
+      payEntity?.currency !== 'INR' ||
+      Number(payEntity?.amount) !== order.amountInr * 100
+    ) {
+      res.status(400).json({ error: 'Webhook payment amount/currency mismatch.' });
+      return;
+    }
+
+    let methodLabel = 'Razorpay Webhook (INR)';
+    if (payEntity?.method === 'upi') {
+      methodLabel = payEntity.vpa ? `Razorpay UPI (${payEntity.vpa})` : 'Razorpay UPI';
+    } else if (payEntity?.method === 'netbanking') {
+      methodLabel = payEntity.bank
+        ? `Razorpay NetBanking (${payEntity.bank})`
+        : 'Razorpay NetBanking';
+    } else if (payEntity?.method === 'card') {
+      const net = payEntity.card?.network || 'Card';
+      const last4 = payEntity.card?.last4 ? ` •••• ${payEntity.card.last4}` : '';
+      methodLabel = `Razorpay ${net}${last4}`;
+    } else if (typeof payEntity?.method === 'string' && payEntity.method) {
+      methodLabel = `Razorpay (${payEntity.method.toUpperCase()})`;
+    }
+
+    const paidAt = new Date().toISOString();
+    order.status = 'paid';
+    order.method = 'razorpay';
+    order.methodLabel = methodLabel;
+    order.receiptId = rzpPaymentId;
+    order.razorpayPaymentId = rzpPaymentId;
+    order.paidAt = paidAt;
+
+    if (order.userId !== 'guest') {
+      const targetUser = store.users.find((u) => u.id === order.userId);
+      if (targetUser) {
+        targetUser.plan = order.plan;
+        targetUser.quota = normalizeQuotaUsage(targetUser.quota);
+      }
+    }
+    saveStore(store);
+
+    res.json({ ok: true, orderId: order.orderId, plan: order.plan, paymentId: rzpPaymentId });
+  });
+
   app.get('/api/payments/history', requireAuth, (req: AuthedRequest, res: Response) => {
     const user = req.authUser!;
     const receipts = store.payments
@@ -1391,11 +2037,44 @@ async function startServer() {
     res.json({ puzzles: filtered, counts, themeCounts, difficulty, theme, sort });
   });
 
+  const dailyPuzzleCache = new Map<
+    string,
+    {
+      payload: {
+        date: string;
+        nextRefreshAt: number;
+        cycleHours: number;
+        sourceKind: 'external' | 'curated';
+        bonusXp: number;
+        bonusCoins: number;
+        puzzle: ReturnType<typeof getDailyPuzzleForDate>['puzzle'];
+      };
+      expiresAt: number;
+    }
+  >();
+
   app.get('/api/puzzles/daily', async (req: Request, res: Response) => {
     const todayKey = getTodayQuotaDate();
     const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : todayKey;
     const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : todayKey;
     const preferLocal = req.query.source === 'local';
+    const forceRefresh = req.query.refresh === '1';
+
+    const now = new Date();
+    const nextUtcMidnight = Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate() + 1,
+      0,
+      0,
+      0
+    );
+    const cacheKey = `${dateKey}:${preferLocal ? 'local' : 'ext'}`;
+    const existing = dailyPuzzleCache.get(cacheKey);
+    if (!forceRefresh && existing && Date.now() < existing.expiresAt) {
+      res.json({ ...existing.payload, cached: true });
+      return;
+    }
 
     if (!preferLocal && dateKey === todayKey) {
       try {
@@ -1445,9 +2124,11 @@ async function startServer() {
                           .trim()
                       )
                     : ['Daily Challenge', 'Tactics'];
-                res.json({
+                const payload = {
                   date: dateKey,
-                  sourceKind: 'external',
+                  nextRefreshAt: nextUtcMidnight,
+                  cycleHours: 24,
+                  sourceKind: 'external' as const,
                   bonusXp: 40,
                   bonusCoins: 30,
                   puzzle: {
@@ -1460,9 +2141,14 @@ async function startServer() {
                     playerColor: st.turn,
                     source: 'Lichess Daily Feed',
                     story:
-                      'Live daily tactical challenge fetched directly from the external puzzle feed. Solve today to earn bonus XP!',
+                      'Live daily tactical challenge refreshed every 24 hours. Solve today to extend your streak and earn bonus XP!',
                   },
+                };
+                dailyPuzzleCache.set(cacheKey, {
+                  payload,
+                  expiresAt: nextUtcMidnight,
                 });
+                res.json({ ...payload, cached: false });
                 return;
               }
             }
@@ -1474,16 +2160,23 @@ async function startServer() {
     }
 
     const fallback = getDailyPuzzleForDate(dateKey);
-    res.json({
+    const fallbackPayload = {
       date: fallback.date,
-      sourceKind: 'curated',
+      nextRefreshAt: nextUtcMidnight,
+      cycleHours: 24,
+      sourceKind: 'curated' as const,
       bonusXp: 40,
       bonusCoins: 30,
       puzzle: {
         ...fallback.puzzle,
         source: 'Curated Daily List',
       },
+    };
+    dailyPuzzleCache.set(cacheKey, {
+      payload: fallbackPayload,
+      expiresAt: nextUtcMidnight,
     });
+    res.json({ ...fallbackPayload, cached: false });
   });
 
   // ==================== HUMAN-ONLY LEADERBOARD & BOT STATUS ====================
@@ -1841,6 +2534,82 @@ async function startServer() {
     store.tournaments.splice(idx, 1);
     saveStore(store);
     res.json({ ok: true });
+  });
+
+  app.get('/api/tournaments/:id/games', (req: Request, res: Response) => {
+    const rawId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{2,64}$/.test(rawId)) {
+      res.status(400).json({ error: 'Invalid tournament ID.' });
+      return;
+    }
+    const games = store.tournamentGames
+      .filter((g) => g.tournamentId === rawId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 50);
+    res.json({ games });
+  });
+
+  app.post('/api/tournaments/:id/games', (req: Request, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'tournament-games', 25)) return;
+    const auth = resolveOptionalAuth(req, res);
+    if (!auth.ok) return;
+
+    const rawId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{2,64}$/.test(rawId)) {
+      res.status(400).json({ error: 'Invalid tournament ID.' });
+      return;
+    }
+
+    const rawWhite = typeof req.body?.white === 'string' ? req.body.white.trim().slice(0, 48) : '';
+    const rawBlack = typeof req.body?.black === 'string' ? req.body.black.trim().slice(0, 48) : '';
+    const white = auth.user && req.body?.userSide === 'w' ? auth.user.username : rawWhite || 'White';
+    const black = auth.user && req.body?.userSide === 'b' ? auth.user.username : rawBlack || 'Black';
+    const result: '1-0' | '0-1' | '1/2-1/2' =
+      req.body?.result === '1-0' || req.body?.result === '0-1' ? req.body.result : '1/2-1/2';
+    const reason =
+      typeof req.body?.reason === 'string'
+        ? req.body.reason.trim().slice(0, 100) || 'Completed'
+        : 'Completed';
+    const variant = (
+      typeof req.body?.variant === 'string' && VALID_VARIANTS.has(req.body.variant)
+        ? req.body.variant
+        : 'standard'
+    ) as ChessVariant;
+    const timeControl =
+      typeof req.body?.timeControl === 'string' && /^\d{1,2}\+\d{1,2}$/.test(req.body.timeControl)
+        ? req.body.timeControl
+        : '3+2';
+    const rawPgn = typeof req.body?.pgn === 'string' ? req.body.pgn.trim().slice(0, 24000) : '';
+    if (!rawPgn) {
+      res.status(400).json({ error: 'PGN payload is required.' });
+      return;
+    }
+    const parsed = parsePgn(rawPgn);
+    if (parsed.moves.length === 0) {
+      res.status(400).json({ error: 'PGN must contain at least one legal move.' });
+      return;
+    }
+
+    const savedGame: StoredTournamentGame = {
+      id: `tg-${crypto.randomUUID().slice(0, 10)}`,
+      tournamentId: rawId,
+      white,
+      black,
+      result,
+      reason,
+      variant,
+      timeControl,
+      pgn: rawPgn,
+      moveCount: parsed.moves.length,
+      createdAt: new Date().toISOString(),
+    };
+
+    store.tournamentGames.unshift(savedGame);
+    if (store.tournamentGames.length > 500) {
+      store.tournamentGames = store.tournamentGames.slice(0, 500);
+    }
+    saveStore(store);
+    res.status(201).json({ game: savedGame });
   });
 
   // ==================== GLOBAL TOURNAMENT CHAT (REST + WEBSOCKET) ====================
@@ -2220,16 +2989,23 @@ async function startServer() {
     initialFen: string;
     historyStates: BoardState[];
     moves: Move[];
+    moveTimesMs: number[];
     fens: string[];
     whiteWs: WebSocket | null;
     blackWs: WebSocket | null;
+    whiteSeatToken: string;
+    blackSeatToken: string;
     whiteName: string;
     blackName: string;
     whiteIsGuest: boolean;
     blackIsGuest: boolean;
     whiteMs: number;
     blackMs: number;
+    whiteLagMs: number;
+    blackLagMs: number;
     lastTickAt: number;
+    lastMoveAt: number;
+    abortDeadlineAt: number | null;
     status: 'waiting' | 'active' | 'finished';
     resultReason: string | null;
     winner: PieceColor | 'draw' | null;
@@ -2237,8 +3013,14 @@ async function startServer() {
     takebackOfferBy: PieceColor | null;
     rematchVotes: { w: boolean; b: boolean };
     series: { w: number; b: number; draws: number; round: number };
+    disconnectDeadlines: { w: number | null; b: number | null };
+    disconnectTimers: {
+      w?: ReturnType<typeof setTimeout>;
+      b?: ReturnType<typeof setTimeout>;
+    };
     spectators: Set<WebSocket>;
     chat: ArenaRoomChat[];
+    spectatorChat: ArenaRoomChat[];
   }
 
   interface ArenaQueueEntry {
@@ -2247,6 +3029,11 @@ async function startServer() {
     timeControl: string;
     name: string;
     isGuest: boolean;
+    elo: number;
+    provisional?: boolean;
+    excludeProvisional?: boolean;
+    colorPref?: 'random' | 'w' | 'b';
+    enqueuedAt: number;
   }
 
   const arenaRooms = new Map<string, ArenaRoom>();
@@ -2254,27 +3041,61 @@ async function startServer() {
   const wssArena = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
   function parseTimeControlMs(tc: string): { baseMs: number; incMs: number } {
-    const parts = tc.split('+').map((n) => parseInt(n, 10));
-    const min = Number.isFinite(parts[0]) && parts[0] > 0 ? Math.min(60, parts[0]) : 5;
-    const inc = Number.isFinite(parts[1]) && parts[1] >= 0 ? Math.min(30, parts[1]) : 0;
-    return { baseMs: min * 60_000, incMs: inc * 1000 };
+    const parts = tc.split('+');
+    const rawMin = parts[0] === '0.25' || parts[0] === '1/4' ? 0.25 : parts[0] === '0.5' || parts[0] === '1/2' ? 0.5 : parseFloat(parts[0] || '5');
+    const min = Number.isFinite(rawMin) && rawMin > 0 ? Math.min(60, rawMin) : 5;
+    const rawInc = parseInt(parts[1] || '0', 10);
+    const inc = Number.isFinite(rawInc) && rawInc >= 0 ? Math.min(30, rawInc) : 0;
+    return { baseMs: Math.round(min * 60_000), incMs: inc * 1000 };
   }
 
-  function resolveSocketIdentity(token?: unknown): { name: string; isGuest: boolean } {
+  function resolveSocketIdentity(
+    token?: unknown,
+    claimedElo?: unknown
+  ): { name: string; isGuest: boolean; elo: number } {
     const tokenStr = typeof token === 'string' ? token.trim() : '';
     const verified = tokenStr ? verifyToken(tokenStr) : null;
     if (verified) {
-      return { name: verified.user.username, isGuest: false };
+      return { name: verified.user.username, isGuest: false, elo: verified.user.rating };
     }
-    return { name: 'Anonymous', isGuest: true };
+    const rawElo = Number(claimedElo);
+    const elo =
+      Number.isFinite(rawElo) && rawElo >= 400 && rawElo <= 3500
+        ? Math.round(rawElo)
+        : 1620;
+    return { name: 'Anonymous', isGuest: true, elo };
+  }
+
+  function getQueueEloBand(enqueuedAt: number, now = Date.now()): number {
+    const waitedSec = Math.max(0, Math.floor((now - enqueuedAt) / 1000));
+    return Math.min(1200, 150 + Math.floor(waitedSec / 3) * 100);
+  }
+
+  function safeTokenCompare(supplied: string, expected: string): boolean {
+    if (!supplied || !expected) return false;
+    const a = Buffer.from(supplied, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
   function tickRoomClock(room: ArenaRoom) {
-    if (room.status !== 'active' || room.moves.length === 0) {
-      room.lastTickAt = Date.now();
+    const now = Date.now();
+    if (
+      room.status === 'active' &&
+      room.moves.length < 2 &&
+      room.abortDeadlineAt &&
+      now >= room.abortDeadlineAt
+    ) {
+      room.status = 'finished';
+      room.winner = 'draw';
+      room.resultReason = 'Game aborted (first moves not played in 20s)';
+      room.abortDeadlineAt = null;
       return;
     }
-    const now = Date.now();
+    if (room.status !== 'active' || room.moves.length < 2) {
+      room.lastTickAt = now;
+      return;
+    }
     const elapsed = Math.max(0, now - room.lastTickAt);
     room.lastTickAt = now;
     if (room.state.turn === 'w') {
@@ -2304,6 +3125,7 @@ async function startServer() {
         fen: toFen(room.state),
         turn: room.state.turn,
         moves: room.moves,
+        moveTimesMs: room.moveTimesMs,
         fens: room.fens,
         whiteName: room.whiteName,
         blackName: room.blackName,
@@ -2311,6 +3133,9 @@ async function startServer() {
         blackIsGuest: room.blackIsGuest,
         whiteMs: room.whiteMs,
         blackMs: room.blackMs,
+        whiteLagMs: room.whiteLagMs,
+        blackLagMs: room.blackLagMs,
+        abortDeadlineAt: room.abortDeadlineAt,
         status: room.status,
         winner: room.winner,
         resultReason: room.resultReason,
@@ -2318,8 +3143,10 @@ async function startServer() {
         takebackOfferBy: room.takebackOfferBy,
         rematchVotes: room.rematchVotes,
         series: room.series,
+        disconnectDeadlines: room.disconnectDeadlines,
         spectatorCount: room.spectators.size,
         chat: room.chat,
+        spectatorChat: room.spectatorChat,
       },
     };
   }
@@ -2334,6 +3161,8 @@ async function startServer() {
     }
   }
 
+  const socketArenaRoomId = new WeakMap<WebSocket, string>();
+
   function createArenaRoom(params: {
     variant: ChessVariant;
     timeControl: string;
@@ -2343,10 +3172,12 @@ async function startServer() {
     blackWs?: WebSocket | null;
     blackName?: string;
     blackIsGuest?: boolean;
+    customInitialFen?: string;
   }): ArenaRoom {
     const { baseMs, incMs } = parseTimeControlMs(params.timeControl);
-    const state = createInitialState(params.variant);
+    const state = createInitialState(params.variant, params.customInitialFen || undefined);
     const initialFen = toFen(state);
+    const now = Date.now();
     const room: ArenaRoom = {
       id: `rm-${crypto.randomUUID().slice(0, 8)}`,
       variant: params.variant,
@@ -2357,16 +3188,23 @@ async function startServer() {
       initialFen,
       historyStates: [state],
       moves: [],
+      moveTimesMs: [],
       fens: [initialFen],
       whiteWs: params.whiteWs,
       blackWs: params.blackWs ?? null,
+      whiteSeatToken: crypto.randomBytes(16).toString('hex'),
+      blackSeatToken: crypto.randomBytes(16).toString('hex'),
       whiteName: params.whiteName,
       blackName: params.blackName ?? 'Waiting for opponent...',
       whiteIsGuest: params.whiteIsGuest,
       blackIsGuest: params.blackIsGuest ?? true,
       whiteMs: baseMs,
       blackMs: baseMs,
-      lastTickAt: Date.now(),
+      whiteLagMs: 18,
+      blackLagMs: 18,
+      lastTickAt: now,
+      lastMoveAt: now,
+      abortDeadlineAt: params.blackWs ? now + 20_000 : null,
       status: params.blackWs ? 'active' : 'waiting',
       resultReason: null,
       winner: null,
@@ -2374,17 +3212,161 @@ async function startServer() {
       takebackOfferBy: null,
       rematchVotes: { w: false, b: false },
       series: { w: 0, b: 0, draws: 0, round: 1 },
+      disconnectDeadlines: { w: null, b: null },
+      disconnectTimers: {},
       spectators: new Set(),
       chat: [],
+      spectatorChat: [],
     };
     arenaRooms.set(room.id, room);
+    socketArenaRoomId.set(params.whiteWs, room.id);
+    if (params.blackWs) {
+      socketArenaRoomId.set(params.blackWs, room.id);
+    }
     return room;
   }
+
+  function pairArenaEntries(a: ArenaQueueEntry, b: ArenaQueueEntry): ArenaRoom {
+    let swap = Math.random() < 0.5;
+    if (a.colorPref === 'w' && b.colorPref !== 'w') swap = false;
+    else if (a.colorPref === 'b' && b.colorPref !== 'b') swap = true;
+    else if (b.colorPref === 'w' && a.colorPref !== 'w') swap = true;
+    else if (b.colorPref === 'b' && a.colorPref !== 'b') swap = false;
+
+    const room = createArenaRoom({
+      variant: a.variant,
+      timeControl: a.timeControl,
+      whiteWs: swap ? a.ws : b.ws,
+      whiteName: swap ? a.name : b.name,
+      whiteIsGuest: swap ? a.isGuest : b.isGuest,
+      blackWs: swap ? b.ws : a.ws,
+      blackName: swap ? b.name : a.name,
+      blackIsGuest: swap ? b.isGuest : a.isGuest,
+    });
+    room.whiteWs?.send(
+      JSON.stringify({
+        type: 'room:assigned',
+        roomId: room.id,
+        myColor: 'w',
+        seatToken: room.whiteSeatToken,
+      })
+    );
+    room.blackWs?.send(
+      JSON.stringify({
+        type: 'room:assigned',
+        roomId: room.id,
+        myColor: 'b',
+        seatToken: room.blackSeatToken,
+      })
+    );
+    broadcastArenaRoom(room);
+    return room;
+  }
+
+  function areQueueEntriesCompatible(a: ArenaQueueEntry, b: ArenaQueueEntry): boolean {
+    if (a.variant !== b.variant || a.timeControl !== b.timeControl) return false;
+    if (a.excludeProvisional && b.provisional) return false;
+    if (b.excludeProvisional && a.provisional) return false;
+    return true;
+  }
+
+  function findMatchingQueueIndex(candidate: ArenaQueueEntry, now = Date.now()): number {
+    const candBand = getQueueEloBand(candidate.enqueuedAt, now);
+    let bestIdx = -1;
+    let bestDiff = Infinity;
+    for (let i = 0; i < arenaQueue.length; i++) {
+      const q = arenaQueue[i];
+      if (q.ws === candidate.ws || q.ws.readyState !== WebSocket.OPEN) continue;
+      if (!areQueueEntriesCompatible(candidate, q)) continue;
+      const maxBand = Math.max(candBand, getQueueEloBand(q.enqueuedAt, now));
+      const diff = Math.abs(q.elo - candidate.elo);
+      if (diff <= maxBand && diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  const arenaQueueSweepTimer = setInterval(() => {
+    const now = Date.now();
+    arenaQueue = arenaQueue.filter((q) => q.ws.readyState === WebSocket.OPEN);
+    if (arenaQueue.length === 0) return;
+
+    const pairedIndices = new Set<number>();
+    for (let i = 0; i < arenaQueue.length; i++) {
+      if (pairedIndices.has(i)) continue;
+      const a = arenaQueue[i];
+      const aBand = getQueueEloBand(a.enqueuedAt, now);
+      let bestJ = -1;
+      let bestDiff = Infinity;
+      for (let j = i + 1; j < arenaQueue.length; j++) {
+        if (pairedIndices.has(j)) continue;
+        const b = arenaQueue[j];
+        if (!areQueueEntriesCompatible(a, b)) continue;
+        const band = Math.max(aBand, getQueueEloBand(b.enqueuedAt, now));
+        const diff = Math.abs(a.elo - b.elo);
+        if (diff <= band && diff < bestDiff) {
+          bestDiff = diff;
+          bestJ = j;
+        }
+      }
+      if (bestJ >= 0) {
+        pairedIndices.add(i);
+        pairedIndices.add(bestJ);
+        pairArenaEntries(a, arenaQueue[bestJ]);
+      }
+    }
+
+    if (pairedIndices.size > 0) {
+      arenaQueue = arenaQueue.filter((_, idx) => !pairedIndices.has(idx));
+    }
+
+    for (const q of arenaQueue) {
+      if (q.ws.readyState === WebSocket.OPEN) {
+        const waitedSec = Math.max(0, Math.floor((now - q.enqueuedAt) / 1000));
+        q.ws.send(
+          JSON.stringify({
+            type: 'queue:waiting',
+            variant: q.variant,
+            timeControl: q.timeControl,
+            eloBand: getQueueEloBand(q.enqueuedAt, now),
+            waitedSec,
+          })
+        );
+      }
+    }
+  }, 1000);
+  arenaQueueSweepTimer.unref?.();
 
   function getSocketRole(room: ArenaRoom, ws: WebSocket): PieceColor | null {
     if (room.whiteWs === ws) return 'w';
     if (room.blackWs === ws) return 'b';
     return null;
+  }
+
+  function clearRoomDisconnectGrace(room: ArenaRoom, role: PieceColor) {
+    if (room.disconnectTimers[role]) {
+      clearTimeout(room.disconnectTimers[role]);
+      delete room.disconnectTimers[role];
+    }
+    room.disconnectDeadlines[role] = null;
+  }
+
+  function maybeCleanupEmptyRoom(room: ArenaRoom) {
+    const hasGracePending =
+      room.status === 'active' &&
+      (room.disconnectDeadlines.w !== null || room.disconnectDeadlines.b !== null);
+    if (
+      !hasGracePending &&
+      (!room.whiteWs || room.whiteWs.readyState !== WebSocket.OPEN) &&
+      (!room.blackWs || room.blackWs.readyState !== WebSocket.OPEN) &&
+      room.spectators.size === 0
+    ) {
+      clearRoomDisconnectGrace(room, 'w');
+      clearRoomDisconnectGrace(room, 'b');
+      arenaRooms.delete(room.id);
+    }
   }
 
   app.get('/api/live-games', (_req: Request, res: Response) => {
@@ -2425,54 +3407,59 @@ async function startServer() {
           variant?: ChessVariant;
           timeControl?: string;
           token?: string | null;
+          elo?: number;
           roomId?: string;
+          seatToken?: string;
           uci?: string;
           text?: string;
+          channel?: 'player' | 'spectator';
+          colorPref?: 'random' | 'w' | 'b';
+          provisional?: boolean;
+          excludeProvisional?: boolean;
+          customInitialFen?: string;
+          lagMs?: number;
+          sentAt?: number;
         };
-        const ident = resolveSocketIdentity(msg.token);
+        const ident = resolveSocketIdentity(msg.token, msg.elo);
+        const validTcRegex = /^(?:0\.25|0\.5|1\/4|1\/2|\d{1,2})\+\d{1,2}$/;
 
         if (msg.type === 'queue:join') {
           const variant: ChessVariant =
             msg.variant && VALID_VARIANTS.has(msg.variant) ? msg.variant : 'standard';
           const tc =
-            typeof msg.timeControl === 'string' && /^\d{1,2}\+\d{1,2}$/.test(msg.timeControl)
+            typeof msg.timeControl === 'string' && validTcRegex.test(msg.timeControl)
               ? msg.timeControl
               : '5+0';
           arenaQueue = arenaQueue.filter((q) => q.ws !== ws && q.ws.readyState === WebSocket.OPEN);
 
-          const matchIdx = arenaQueue.findIndex(
-            (q) => q.variant === variant && q.timeControl === tc
-          );
+          const entry: ArenaQueueEntry = {
+            ws,
+            variant,
+            timeControl: tc,
+            name: ident.name,
+            isGuest: ident.isGuest,
+            elo: ident.elo,
+            provisional: Boolean(msg.provisional),
+            excludeProvisional: Boolean(msg.excludeProvisional),
+            colorPref: msg.colorPref === 'w' || msg.colorPref === 'b' ? msg.colorPref : 'random',
+            enqueuedAt: Date.now(),
+          };
+          const matchIdx = findMatchingQueueIndex(entry);
           if (matchIdx >= 0) {
             const opponent = arenaQueue.splice(matchIdx, 1)[0];
-            const swap = Math.random() < 0.5;
-            const room = createArenaRoom({
-              variant,
-              timeControl: tc,
-              whiteWs: swap ? ws : opponent.ws,
-              whiteName: swap ? ident.name : opponent.name,
-              whiteIsGuest: swap ? ident.isGuest : opponent.isGuest,
-              blackWs: swap ? opponent.ws : ws,
-              blackName: swap ? opponent.name : ident.name,
-              blackIsGuest: swap ? opponent.isGuest : ident.isGuest,
-            });
+            const room = pairArenaEntries(opponent, entry);
             activeRoomId = room.id;
-            room.whiteWs?.send(
-              JSON.stringify({ type: 'room:assigned', roomId: room.id, myColor: 'w' })
-            );
-            room.blackWs?.send(
-              JSON.stringify({ type: 'room:assigned', roomId: room.id, myColor: 'b' })
-            );
-            broadcastArenaRoom(room);
           } else {
-            arenaQueue.push({
-              ws,
-              variant,
-              timeControl: tc,
-              name: ident.name,
-              isGuest: ident.isGuest,
-            });
-            ws.send(JSON.stringify({ type: 'queue:waiting', variant, timeControl: tc }));
+            arenaQueue.push(entry);
+            ws.send(
+              JSON.stringify({
+                type: 'queue:waiting',
+                variant,
+                timeControl: tc,
+                eloBand: 150,
+                waitedSec: 0,
+              })
+            );
           }
           return;
         }
@@ -2490,18 +3477,70 @@ async function startServer() {
           const variant: ChessVariant =
             msg.variant && VALID_VARIANTS.has(msg.variant) ? msg.variant : 'standard';
           const tc =
-            typeof msg.timeControl === 'string' && /^\d{1,2}\+\d{1,2}$/.test(msg.timeControl)
+            typeof msg.timeControl === 'string' && validTcRegex.test(msg.timeControl)
               ? msg.timeControl
               : '5+0';
+          const customFen =
+            typeof msg.customInitialFen === 'string' && msg.customInitialFen.split(' ').length >= 4
+              ? msg.customInitialFen.trim().slice(0, 120)
+              : undefined;
           const room = createArenaRoom({
             variant,
             timeControl: tc,
             whiteWs: ws,
             whiteName: ident.name,
             whiteIsGuest: ident.isGuest,
+            customInitialFen: customFen,
           });
           activeRoomId = room.id;
-          ws.send(JSON.stringify({ type: 'room:assigned', roomId: room.id, myColor: 'w' }));
+          ws.send(
+            JSON.stringify({
+              type: 'room:assigned',
+              roomId: room.id,
+              myColor: 'w',
+              seatToken: room.whiteSeatToken,
+            })
+          );
+          broadcastArenaRoom(room);
+          return;
+        }
+
+        if (
+          msg.type === 'room:reconnect' &&
+          typeof msg.roomId === 'string' &&
+          typeof msg.seatToken === 'string'
+        ) {
+          const room = arenaRooms.get(msg.roomId.trim());
+          if (!room) {
+            ws.send(JSON.stringify({ type: 'room:reconnect_failed', error: 'Match session has expired.' }));
+            return;
+          }
+          const suppliedSeat = msg.seatToken.trim();
+          let matchedRole: PieceColor | null = null;
+          if (safeTokenCompare(suppliedSeat, room.whiteSeatToken)) {
+            matchedRole = 'w';
+            room.whiteWs = ws;
+            clearRoomDisconnectGrace(room, 'w');
+          } else if (safeTokenCompare(suppliedSeat, room.blackSeatToken)) {
+            matchedRole = 'b';
+            room.blackWs = ws;
+            clearRoomDisconnectGrace(room, 'b');
+          }
+          if (!matchedRole) {
+            ws.send(JSON.stringify({ type: 'room:reconnect_failed', error: 'Invalid seat token.' }));
+            return;
+          }
+          activeRoomId = room.id;
+          socketArenaRoomId.set(ws, room.id);
+          room.spectators.delete(ws);
+          ws.send(
+            JSON.stringify({
+              type: 'room:assigned',
+              roomId: room.id,
+              myColor: matchedRole,
+              seatToken: matchedRole === 'w' ? room.whiteSeatToken : room.blackSeatToken,
+            })
+          );
           broadcastArenaRoom(room);
           return;
         }
@@ -2513,15 +3552,33 @@ async function startServer() {
             return;
           }
           activeRoomId = room.id;
+          socketArenaRoomId.set(ws, room.id);
           if (room.whiteWs === ws) {
-            ws.send(JSON.stringify({ type: 'room:assigned', roomId: room.id, myColor: 'w' }));
+            ws.send(
+              JSON.stringify({
+                type: 'room:assigned',
+                roomId: room.id,
+                myColor: 'w',
+                seatToken: room.whiteSeatToken,
+              })
+            );
           } else if (!room.blackWs || room.blackWs.readyState !== WebSocket.OPEN) {
             room.blackWs = ws;
             room.blackName = ident.name;
             room.blackIsGuest = ident.isGuest;
             room.status = 'active';
             room.lastTickAt = Date.now();
-            ws.send(JSON.stringify({ type: 'room:assigned', roomId: room.id, myColor: 'b' }));
+            room.lastMoveAt = Date.now();
+            room.abortDeadlineAt = Date.now() + 20_000;
+            clearRoomDisconnectGrace(room, 'b');
+            ws.send(
+              JSON.stringify({
+                type: 'room:assigned',
+                roomId: room.id,
+                myColor: 'b',
+                seatToken: room.blackSeatToken,
+              })
+            );
           } else {
             room.spectators.add(ws);
             ws.send(
@@ -2539,6 +3596,7 @@ async function startServer() {
             return;
           }
           activeRoomId = room.id;
+          socketArenaRoomId.set(ws, room.id);
           room.spectators.add(ws);
           ws.send(
             JSON.stringify({ type: 'room:assigned', roomId: room.id, myColor: 'spectator' })
@@ -2547,11 +3605,17 @@ async function startServer() {
           return;
         }
 
-        const roomId = typeof msg.roomId === 'string' ? msg.roomId : activeRoomId;
+        const roomId =
+          typeof msg.roomId === 'string'
+            ? msg.roomId
+            : socketArenaRoomId.get(ws) || activeRoomId;
         if (!roomId) return;
         const room = arenaRooms.get(roomId);
         if (!room) return;
         const role = getSocketRole(room, ws);
+        if (role && room.status === 'active') {
+          activeRoomId = room.id;
+        }
 
         if (msg.type === 'room:move' && role && room.status === 'active') {
           tickRoomClock(room);
@@ -2562,6 +3626,11 @@ async function startServer() {
           if (room.state.turn !== role || typeof msg.uci !== 'string') return;
           const mv = uciToMove(room.state, msg.uci.trim());
           if (!mv) return;
+          const now = Date.now();
+          const elapsedMoveMs =
+            room.moves.length === 0 ? 0 : Math.max(50, now - (room.lastMoveAt || now));
+          room.lastMoveAt = now;
+
           const applied = makeMove(room.state, mv);
           if (role === 'w') {
             room.whiteMs += room.incMs;
@@ -2571,15 +3640,21 @@ async function startServer() {
           room.state = applied.next;
           room.historyStates.push(applied.next);
           room.moves.push({ ...mv, san: applied.san, uci: applied.uci });
+          room.moveTimesMs.push(elapsedMoveMs);
           room.fens.push(toFen(applied.next));
           room.drawOfferBy = null;
           room.takebackOfferBy = null;
 
           const res = evaluateGameResult(room.state);
+          if (room.moves.length >= 2) {
+            room.abortDeadlineAt = null;
+          }
           if (res) {
             room.status = 'finished';
             room.winner = res.winner;
             room.resultReason = res.reason;
+            clearRoomDisconnectGrace(room, 'w');
+            clearRoomDisconnectGrace(room, 'b');
             if (res.winner === 'w') room.series.w += 1;
             else if (res.winner === 'b') room.series.b += 1;
             else room.series.draws += 1;
@@ -2588,10 +3663,53 @@ async function startServer() {
           return;
         }
 
+        if (msg.type === 'room:ping') {
+          const lag = typeof msg.lagMs === 'number' && msg.lagMs >= 0 && msg.lagMs <= 5000 ? Math.round(msg.lagMs) : 20;
+          if (role === 'w') room.whiteLagMs = lag;
+          else if (role === 'b') room.blackLagMs = lag;
+          ws.send(JSON.stringify({ type: 'room:pong', sentAt: msg.sentAt || Date.now() }));
+          return;
+        }
+
+        if (msg.type === 'room:abort' && role && room.status === 'active' && room.moves.length < 2) {
+          room.status = 'finished';
+          room.winner = 'draw';
+          room.resultReason = 'Game aborted';
+          room.abortDeadlineAt = null;
+          broadcastArenaRoom(room);
+          return;
+        }
+
+        if (
+          (msg.type === 'room:claim_victory' || msg.type === 'room:claim_draw') &&
+          role &&
+          room.status === 'active'
+        ) {
+          const oppRole: PieceColor = role === 'w' ? 'b' : 'w';
+          const deadline = room.disconnectDeadlines[oppRole];
+          if (deadline !== null && Date.now() >= deadline) {
+            room.status = 'finished';
+            room.winner = msg.type === 'room:claim_victory' ? role : 'draw';
+            room.resultReason =
+              msg.type === 'room:claim_victory'
+                ? `${oppRole === 'w' ? 'White' : 'Black'} abandoned — Victory claimed`
+                : 'Draw claimed on opponent abandonment';
+            clearRoomDisconnectGrace(room, 'w');
+            clearRoomDisconnectGrace(room, 'b');
+            if (room.winner === 'w') room.series.w += 1;
+            else if (room.winner === 'b') room.series.b += 1;
+            else room.series.draws += 1;
+            broadcastArenaRoom(room);
+          }
+          return;
+        }
+
         if (msg.type === 'room:resign' && role && room.status === 'active') {
           room.status = 'finished';
           room.winner = role === 'w' ? 'b' : 'w';
           room.resultReason = `${role === 'w' ? 'White' : 'Black'} resigned`;
+          clearRoomDisconnectGrace(room, 'w');
+          clearRoomDisconnectGrace(room, 'b');
           if (room.winner === 'w') room.series.w += 1;
           else room.series.b += 1;
           broadcastArenaRoom(room);
@@ -2614,6 +3732,8 @@ async function startServer() {
           room.status = 'finished';
           room.winner = 'draw';
           room.resultReason = 'Draw by mutual agreement';
+          clearRoomDisconnectGrace(room, 'w');
+          clearRoomDisconnectGrace(room, 'b');
           room.series.draws += 1;
           room.drawOfferBy = null;
           broadcastArenaRoom(room);
@@ -2641,6 +3761,7 @@ async function startServer() {
         ) {
           room.historyStates.pop();
           room.moves.pop();
+          room.moveTimesMs.pop();
           room.fens.pop();
           room.state = room.historyStates[room.historyStates.length - 1];
           room.takebackOfferBy = null;
@@ -2651,16 +3772,18 @@ async function startServer() {
         if (msg.type === 'room:rematch' && role && room.status === 'finished') {
           room.rematchVotes[role] = true;
           if (room.rematchVotes.w && room.rematchVotes.b) {
-            // Swap colors for fair Best-of-3 series
             const prevWhiteWs = room.whiteWs;
             const prevWhiteName = room.whiteName;
             const prevWhiteGuest = room.whiteIsGuest;
+            const prevWhiteToken = room.whiteSeatToken;
             room.whiteWs = room.blackWs;
             room.whiteName = room.blackName;
             room.whiteIsGuest = room.blackIsGuest;
+            room.whiteSeatToken = room.blackSeatToken;
             room.blackWs = prevWhiteWs;
             room.blackName = prevWhiteName;
             room.blackIsGuest = prevWhiteGuest;
+            room.blackSeatToken = prevWhiteToken;
 
             const prevSeriesW = room.series.w;
             room.series = {
@@ -2671,25 +3794,40 @@ async function startServer() {
             };
 
             const nextState = createInitialState(room.variant);
+            const now = Date.now();
             room.state = nextState;
             room.initialFen = toFen(nextState);
             room.historyStates = [nextState];
             room.moves = [];
+            room.moveTimesMs = [];
             room.fens = [room.initialFen];
             room.whiteMs = room.baseMs;
             room.blackMs = room.baseMs;
-            room.lastTickAt = Date.now();
+            room.lastTickAt = now;
+            room.lastMoveAt = now;
             room.status = 'active';
             room.winner = null;
             room.resultReason = null;
             room.drawOfferBy = null;
             room.takebackOfferBy = null;
             room.rematchVotes = { w: false, b: false };
+            clearRoomDisconnectGrace(room, 'w');
+            clearRoomDisconnectGrace(room, 'b');
             room.whiteWs?.send(
-              JSON.stringify({ type: 'room:assigned', roomId: room.id, myColor: 'w' })
+              JSON.stringify({
+                type: 'room:assigned',
+                roomId: room.id,
+                myColor: 'w',
+                seatToken: room.whiteSeatToken,
+              })
             );
             room.blackWs?.send(
-              JSON.stringify({ type: 'room:assigned', roomId: room.id, myColor: 'b' })
+              JSON.stringify({
+                type: 'room:assigned',
+                roomId: room.id,
+                myColor: 'b',
+                seatToken: room.blackSeatToken,
+              })
             );
           }
           broadcastArenaRoom(room);
@@ -2699,15 +3837,23 @@ async function startServer() {
         if (msg.type === 'room:chat' && typeof msg.text === 'string') {
           const cleanText = msg.text.trim().slice(0, 240);
           if (!cleanText) return;
-          room.chat.push({
+          const chatEntry: ArenaRoomChat = {
             id: `rc-${crypto.randomUUID().slice(0, 8)}`,
             author: ident.name,
             isGuest: ident.isGuest,
             text: cleanText,
             createdAt: new Date().toISOString(),
-          });
-          if (room.chat.length > 80) {
-            room.chat = room.chat.slice(-80);
+          };
+          if (msg.channel === 'spectator' || !role) {
+            room.spectatorChat.push(chatEntry);
+            if (room.spectatorChat.length > 80) {
+              room.spectatorChat = room.spectatorChat.slice(-80);
+            }
+          } else {
+            room.chat.push(chatEntry);
+            if (room.chat.length > 80) {
+              room.chat = room.chat.slice(-80);
+            }
           }
           broadcastArenaRoom(room);
         }
@@ -2718,24 +3864,40 @@ async function startServer() {
 
     ws.on('close', () => {
       arenaQueue = arenaQueue.filter((q) => q.ws !== ws);
-      if (activeRoomId) {
-        const room = arenaRooms.get(activeRoomId);
+      const closingRoomId = socketArenaRoomId.get(ws) || activeRoomId;
+      if (closingRoomId) {
+        const room = arenaRooms.get(closingRoomId);
         if (room) {
           room.spectators.delete(ws);
           const role = getSocketRole(room, ws);
-          if (role && room.status === 'active') {
-            room.status = 'finished';
-            room.winner = role === 'w' ? 'b' : 'w';
-            room.resultReason = `${role === 'w' ? 'White' : 'Black'} disconnected`;
+          if (role) {
+            if (role === 'w') room.whiteWs = null;
+            else room.blackWs = null;
+
+            if (room.status === 'active') {
+              clearRoomDisconnectGrace(room, role);
+              const deadline = Date.now() + 30_000;
+              room.disconnectDeadlines[role] = deadline;
+              room.disconnectTimers[role] = setTimeout(() => {
+                if (
+                  room.status === 'active' &&
+                  room.disconnectDeadlines[role] !== null
+                ) {
+                  room.status = 'finished';
+                  room.winner = role === 'w' ? 'b' : 'w';
+                  room.resultReason = `${role === 'w' ? 'White' : 'Black'} abandoned (disconnected >30s)`;
+                  if (room.winner === 'w') room.series.w += 1;
+                  else room.series.b += 1;
+                  clearRoomDisconnectGrace(room, 'w');
+                  clearRoomDisconnectGrace(room, 'b');
+                  broadcastArenaRoom(room);
+                  maybeCleanupEmptyRoom(room);
+                }
+              }, 30_000);
+            }
           }
           broadcastArenaRoom(room);
-          if (
-            (!room.whiteWs || room.whiteWs.readyState !== WebSocket.OPEN) &&
-            (!room.blackWs || room.blackWs.readyState !== WebSocket.OPEN) &&
-            room.spectators.size === 0
-          ) {
-            arenaRooms.delete(room.id);
-          }
+          maybeCleanupEmptyRoom(room);
         }
       }
     });
@@ -3023,6 +4185,19 @@ async function startServer() {
     });
   });
 
+  const featureHandlers = registerServerFeatures({
+    db: getDb(),
+    app,
+    curatedPuzzles: CURATED_PUZZLES,
+    resolveAuthFromToken: (token) => {
+      if (!token) return null;
+      const v = verifyToken(token);
+      return v ? v.user : null;
+    },
+    checkApiRateLimit,
+    createSocketRateLimiter,
+  });
+
   // ==================== VITE DEV / PROD STATIC & ERROR HANDLING ====================
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -3111,7 +4286,7 @@ async function startServer() {
         wssClassroom.handleUpgrade(request, socket, head, (ws) => {
           wssClassroom.emit('connection', ws, request);
         });
-      } else {
+      } else if (!featureHandlers.upgradeWebSocket(url.pathname, request, socket, head)) {
         socket.destroy();
       }
     } catch {

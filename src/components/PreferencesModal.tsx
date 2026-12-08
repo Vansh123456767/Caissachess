@@ -12,8 +12,9 @@ import {
 import { LANGUAGES } from '../data/i18n';
 import { BOARD_THEMES } from './ChessBoard';
 import { ChessPiece } from './ChessPiece';
-import { soundFX } from '../utils/sound';
-import { Lock, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { soundFX, stopSpeech } from '../utils/sound';
+import { AudioVisualizer } from './AudioVisualizer';
+import { Lock, Mic, MicOff, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
 
 interface PreferencesModalProps {
   open: boolean;
@@ -21,6 +22,7 @@ interface PreferencesModalProps {
   prefs: UserPreferences;
   onChange: (next: UserPreferences) => void;
   unlockedCosmetics?: string[];
+  onOpenEcosystem?: () => void;
 }
 
 const PIECE_SETS: { id: PieceSetId; label: string; shopId?: string }[] = [
@@ -47,6 +49,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   prefs,
   onChange,
   unlockedCosmetics = [],
+  onOpenEcosystem,
 }) => {
   if (!open) return null;
 
@@ -357,26 +360,255 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
           </div>
         </div>
 
-        {/* Toggles */}
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-3 pt-2 border-t border-stone-100 dark:border-zinc-800">
+        {/* Audio & Voice Feedback Status Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-stone-100 dark:border-zinc-800">
           <button
             type="button"
             onClick={() => update({ soundEnabled: !prefs.soundEnabled })}
-            className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300"
+            aria-pressed={prefs.soundEnabled}
+            className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border text-left transition-colors ${
+              prefs.soundEnabled
+                ? 'border-emerald-600/45 bg-emerald-50/70 dark:bg-emerald-950/30'
+                : 'border-stone-200 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-950/40'
+            }`}
           >
-            {prefs.soundEnabled ? <Volume2 className="w-4 h-4 text-emerald-600" /> : <VolumeX className="w-4 h-4 text-stone-400" />}
-            Sound Effects: {prefs.soundEnabled ? 'On' : 'Muted'}
+            <div className="flex items-center gap-2.5 min-w-0">
+              {prefs.soundEnabled ? (
+                <Volume2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <VolumeX className="w-4 h-4 text-stone-400 shrink-0" />
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-stone-800 dark:text-zinc-200 flex items-center gap-2">
+                  <span>Sound Effects</span>
+                  <AudioVisualizer active={prefs.soundEnabled} size="xs" />
+                </div>
+                <div className="text-[11px] text-stone-500 dark:text-zinc-400">
+                  Hotkey <kbd className="px-1 py-0.2 rounded bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-700 font-mono text-[10px]">M</kbd>
+                </div>
+              </div>
+            </div>
+            <span
+              className={`text-[11px] font-mono font-semibold shrink-0 ${
+                prefs.soundEnabled
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-stone-500 dark:text-zinc-500'
+              }`}
+            >
+              {prefs.soundEnabled ? 'On' : 'Muted'}
+            </span>
           </button>
 
-          <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={!!prefs.voiceEnabled}
-              onChange={(e) => update({ voiceEnabled: e.target.checked })}
-              className="accent-emerald-600"
-            />
-            Voice Move Announcer
-          </label>
+          <button
+            type="button"
+            onClick={() => {
+              const nextVoice = !prefs.voiceEnabled;
+              update({ voiceEnabled: nextVoice });
+              if (!nextVoice) stopSpeech();
+            }}
+            aria-pressed={!!prefs.voiceEnabled}
+            className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border text-left transition-colors ${
+              prefs.voiceEnabled
+                ? 'border-emerald-600/45 bg-emerald-50/70 dark:bg-emerald-950/30'
+                : 'border-stone-200 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-950/40'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              {prefs.voiceEnabled ? (
+                <Mic className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <MicOff className="w-4 h-4 text-stone-400 shrink-0" />
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-stone-800 dark:text-zinc-200 flex items-center gap-2">
+                  <span>Voice Analysis Reading</span>
+                  <AudioVisualizer active={!!prefs.voiceEnabled} variant="ring" size="xs" />
+                </div>
+                <div className="text-[11px] text-stone-500 dark:text-zinc-400">
+                  Hotkey <kbd className="px-1 py-0.2 rounded bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-700 font-mono text-[10px]">V</kbd>
+                </div>
+              </div>
+            </div>
+            <span
+              className={`text-[11px] font-mono font-semibold shrink-0 ${
+                prefs.voiceEnabled
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-stone-500 dark:text-zinc-500'
+              }`}
+            >
+              {prefs.voiceEnabled ? 'Enabled' : 'Disabled'}
+            </span>
+          </button>
+        </div>
+
+        {/* Lichess Clock, Castling, Blindfold, Takeback & Accessibility Settings */}
+        <div className="pt-3 border-t border-stone-100 dark:border-zinc-800 space-y-4">
+          <div className="text-xs font-bold text-stone-800 dark:text-zinc-200">
+            Clock, Rules, 3D &amp; Accessibility
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 dark:text-zinc-400 mb-1">
+                Castling Input
+              </label>
+              <select
+                value={prefs.castlingStyle || 'both'}
+                onChange={(e) => update({ castlingStyle: e.target.value as 'king2' | 'rook' | 'both' })}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950"
+              >
+                <option value="both">Both (King 2 sq &amp; Onto Rook)</option>
+                <option value="king2">Move King Two Squares</option>
+                <option value="rook">Move King Onto Rook</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 dark:text-zinc-400 mb-1">
+                Blindfold Filter
+              </label>
+              <select
+                value={prefs.blindfoldMode || (prefs.blindfoldPieces ? 'all' : 'none')}
+                onChange={(e) => {
+                  const val = e.target.value as 'none' | 'w' | 'b' | 'all' | 'progressive';
+                  update({
+                    blindfoldMode: val,
+                    blindfoldPieces: val === 'all',
+                    progressiveBlindfold: val === 'progressive',
+                  });
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950"
+              >
+                <option value="none">Off (Show all pieces)</option>
+                <option value="w">Hide White pieces only</option>
+                <option value="b">Hide Black pieces only</option>
+                <option value="all">Blindfold All</option>
+                <option value="progressive">Progressive (After Move 1)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 dark:text-zinc-400 mb-1">
+                Auto-Claim 3-Fold / 50-Move
+              </label>
+              <select
+                value={prefs.autoDrawClaim || 'under30'}
+                onChange={(e) => update({ autoDrawClaim: e.target.value as 'always' | 'under30' | 'manual' })}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950"
+              >
+                <option value="always">Always</option>
+                <option value="under30">When under 30s left</option>
+                <option value="manual">Manual Claim</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 dark:text-zinc-400 mb-1">
+                Low-Time Audio Alert
+              </label>
+              <select
+                value={prefs.lowTimeAlertSec || 10}
+                onChange={(e) => update({ lowTimeAlertSec: Number(e.target.value) as 10 | 15 | 20 | 30 })}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950"
+              >
+                <option value={10}>Under 10s</option>
+                <option value={15}>Under 15s</option>
+                <option value={20}>Under 20s</option>
+                <option value={30}>Under 30s</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 dark:text-zinc-400 mb-1">
+                Clock Tenths Precision
+              </label>
+              <select
+                value={prefs.tenthsDisplay || 'under10'}
+                onChange={(e) => update({ tenthsDisplay: e.target.value as 'always' | 'under10' | 'never' })}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950"
+              >
+                <option value="under10">Only under 10s</option>
+                <option value="always">Always show tenths</option>
+                <option value="never">Never</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 dark:text-zinc-400 mb-1">
+                Takebacks &amp; Auto-Rematch
+              </label>
+              <div className="flex gap-1.5">
+                <select
+                  value={prefs.takebackPolicy || 'casual'}
+                  onChange={(e) => update({ takebackPolicy: e.target.value as 'never' | 'casual' | 'always' })}
+                  className="flex-1 px-2 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950"
+                  title="Takeback Policy"
+                >
+                  <option value="always">Takeback: Yes</option>
+                  <option value="casual">Takeback: Casual</option>
+                  <option value="never">Takeback: Never</option>
+                </select>
+                <select
+                  value={prefs.autoRematch || 'manual'}
+                  onChange={(e) => update({ autoRematch: e.target.value as 'manual' | 'casual' | 'always' })}
+                  className="flex-1 px-2 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950"
+                  title="Auto-Rematch Policy"
+                >
+                  <option value="manual">Rematch: Manual</option>
+                  <option value="casual">Rematch: Auto Casual</option>
+                  <option value="always">Rematch: Auto All</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
+            <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={!!prefs.board3d}
+                onChange={(e) => update({ board3d: e.target.checked })}
+                className="accent-emerald-600"
+              />
+              3D Perspective Board
+            </label>
+
+            <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={!!prefs.sanKeyboardInput}
+                onChange={(e) => update({ sanKeyboardInput: e.target.checked })}
+                className="accent-emerald-600"
+              />
+              Enter-to-Type SAN Input
+            </label>
+
+            <label
+              className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer"
+              title="Enables ARIA live board readouts and o/p/l hotkeys"
+            >
+              <input
+                type="checkbox"
+                checked={!!prefs.screenReaderMode}
+                onChange={(e) => update({ screenReaderMode: e.target.checked })}
+                className="accent-emerald-600"
+              />
+              Screen-Reader Blind Mode (o/p/l)
+            </label>
+
+            <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={!!prefs.kidMode}
+                onChange={(e) => update({ kidMode: e.target.checked })}
+                className="accent-emerald-600"
+              />
+              Kid Mode (Hide Chats &amp; Social)
+            </label>
+          </div>
+        </div>
+
+        {/* Toggles */}
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-3 pt-2 border-t border-stone-100 dark:border-zinc-800">
 
           <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
             <input
@@ -525,8 +757,26 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
           </label>
         </div>
 
+        {onOpenEcosystem && (
+          <div className="pt-3 border-t border-stone-100 dark:border-zinc-800 flex items-center justify-between gap-3">
+            <span className="text-xs text-stone-600 dark:text-zinc-400">
+              Manage titles, supporter flair, DGT USB board, API tokens &amp; GDPR data.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenEcosystem();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+            >
+              Account Profile, Titles, DGT Board, API Tokens &amp; GDPR
+            </button>
+          </div>
+        )}
+
         <div className="pt-2 border-t border-stone-100 dark:border-zinc-800 text-[11px] text-stone-500 dark:text-zinc-400">
-          Tip: Press <kbd className="px-1.5 py-0.5 rounded bg-stone-100 dark:bg-zinc-800 font-mono">?</kbd> anytime for keyboard shortcuts, or hold <kbd className="px-1 py-0.5 rounded bg-stone-100 dark:bg-zinc-800 font-mono">Shift</kbd> / <kbd className="px-1 py-0.5 rounded bg-stone-100 dark:bg-zinc-800 font-mono">Alt</kbd> + Right-Click to draw red, blue, or yellow arrows.
+          Tip: Press <kbd className="px-1.5 py-0.5 rounded bg-stone-100 dark:bg-zinc-800 font-mono">?</kbd> anytime for keyboard shortcuts, drag the bottom-right corner of any board to resize it continuously, or hold <kbd className="px-1 py-0.5 rounded bg-stone-100 dark:bg-zinc-800 font-mono">Shift</kbd> / <kbd className="px-1 py-0.5 rounded bg-stone-100 dark:bg-zinc-800 font-mono">Alt</kbd> + Right-Click to draw arrows.
         </div>
       </div>
     </div>

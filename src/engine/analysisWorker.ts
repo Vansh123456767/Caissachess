@@ -1,4 +1,4 @@
-import { ChessVariant, Move } from '../types/chess';
+import { ChessVariant, EngineSearchMode, Move } from '../types/chess';
 import { parseFen } from './chessEngine';
 import {
   analyzeGameMoves,
@@ -21,6 +21,7 @@ export type AnalysisWorkerRequest =
       progressive?: boolean;
       rootMoveUcis?: string[];
       elo?: number;
+      searchMode?: EngineSearchMode;
     }
   | {
       id: number;
@@ -95,8 +96,9 @@ self.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
 
   if (msg.type === 'multiPv') {
     const targetElo = typeof msg.elo === 'number' ? msg.elo : 2600;
+    const searchMode: EngineSearchMode = msg.searchMode === 'grandmaster' ? 'grandmaster' : 'standard';
     const isSubset = Array.isArray(msg.rootMoveUcis) && msg.rootMoveUcis.length > 0;
-    const cacheKey = `${msg.fen}|${msg.variant}|${msg.depth}|${msg.numLines}|${msg.includeThreat ? 1 : 0}|${targetElo}`;
+    const cacheKey = `${msg.fen}|${msg.variant}|${msg.depth}|${msg.numLines}|${msg.includeThreat ? 1 : 0}|${targetElo}|${searchMode}`;
 
     if (!isSubset) {
       const cached = positionCache.get(cacheKey);
@@ -117,7 +119,7 @@ self.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
     // Emit an instant depth-2 preview before deeper search for crisp perceived responsiveness
     let previewThreat: EngineLine | null = null;
     if (!isSubset && msg.progressive !== false && msg.depth >= 3 && targetElo >= 1000) {
-      const fastLines = analyzePositionMultiPv(state, msg.numLines, 2, undefined, undefined, targetElo);
+      const fastLines = analyzePositionMultiPv(state, msg.numLines, 2, undefined, undefined, targetElo, searchMode);
       previewThreat = msg.includeThreat ? findThreatLine(state, 2) : null;
       const progressMsg: AnalysisWorkerResponse = {
         id: msg.id,
@@ -135,7 +137,8 @@ self.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
       msg.depth,
       undefined,
       msg.rootMoveUcis,
-      targetElo
+      targetElo,
+      searchMode
     );
     const threat = msg.includeThreat
       ? previewThreat ?? findThreatLine(state, msg.depth)

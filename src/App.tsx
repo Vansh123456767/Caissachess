@@ -38,6 +38,14 @@ import { ProfileRewardsModal } from './components/ProfileRewardsModal';
 import { DailyGoalsCard } from './components/DailyGoalsCard';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ShareModal, type ShareSessionContext } from './components/ShareModal';
+import { AccountEcosystemModal } from './components/AccountEcosystemModal';
+import { SocialOverlayBar } from './components/SocialOverlayBar';
+import { StartupSplash } from './components/StartupSplash';
+import {
+  DEFAULT_GLICKO2_ENTRY,
+  classifyRatingCategory,
+  updateGlicko2Rating,
+} from './utils/glicko2';
 import {
   applyProgressionEvent,
   getLevelFromXp,
@@ -45,7 +53,8 @@ import {
   ProgressionState,
   saveProgressionState,
 } from './data/progression';
-import { soundFX } from './utils/sound';
+import { AudioVisualizer } from './components/AudioVisualizer';
+import { announceAnalysisText, soundFX, stopSpeech } from './utils/sound';
 import {
   Award,
   Coins,
@@ -58,6 +67,8 @@ import {
   Sparkles,
   Trophy,
   User,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 
@@ -94,11 +105,34 @@ const DEFAULT_PREFS: UserPreferences = {
 };
 
 const DEFAULT_RATINGS: UserRatings = {
+  ultrabullet: 1500,
   bullet: 1540,
   blitz: 1620,
   rapid: 1685,
   classical: 1710,
   chess960: 1590,
+  crazyhouse: 1500,
+  atomic: 1500,
+  antichess: 1500,
+  horde: 1500,
+  kingOfTheHill: 1500,
+  threeCheck: 1500,
+  racingKings: 1500,
+  glicko: {
+    ultrabullet: { ...DEFAULT_GLICKO2_ENTRY, r: 1500 },
+    bullet: { ...DEFAULT_GLICKO2_ENTRY, r: 1540, rd: 95, games: 12, peak: 1560 },
+    blitz: { ...DEFAULT_GLICKO2_ENTRY, r: 1620, rd: 72, games: 24, peak: 1640 },
+    rapid: { ...DEFAULT_GLICKO2_ENTRY, r: 1685, rd: 80, games: 18, peak: 1700 },
+    classical: { ...DEFAULT_GLICKO2_ENTRY, r: 1710, rd: 90, games: 9, peak: 1710 },
+    chess960: { ...DEFAULT_GLICKO2_ENTRY, r: 1590, rd: 120, games: 5, peak: 1610 },
+    crazyhouse: { ...DEFAULT_GLICKO2_ENTRY, r: 1500 },
+    atomic: { ...DEFAULT_GLICKO2_ENTRY, r: 1500 },
+    antichess: { ...DEFAULT_GLICKO2_ENTRY, r: 1500 },
+    horde: { ...DEFAULT_GLICKO2_ENTRY, r: 1500 },
+    kingOfTheHill: { ...DEFAULT_GLICKO2_ENTRY, r: 1500 },
+    threeCheck: { ...DEFAULT_GLICKO2_ENTRY, r: 1500 },
+    racingKings: { ...DEFAULT_GLICKO2_ENTRY, r: 1500 },
+  },
   history: [
     { date: '2026-11-01', category: 'blitz', rating: 1560 },
     { date: '2026-11-08', category: 'blitz', rating: 1585 },
@@ -287,6 +321,7 @@ export default function App() {
     }
     return DEFAULT_PREFS;
   });
+  const [showStartupSplash, setShowStartupSplash] = useState(true);
 
   const [userRatings, setUserRatings] = useState<UserRatings>(() => {
     try {
@@ -387,6 +422,7 @@ export default function App() {
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [plansModalOpen, setPlansModalOpen] = useState(false);
   const [rewardsModalOpen, setRewardsModalOpen] = useState(false);
+  const [ecoModalOpen, setEcoModalOpen] = useState(false);
   const [progression, setProgression] = useState<ProgressionState>(() => loadProgressionState());
   const [initialChallengeRoomId, setInitialChallengeRoomId] = useState<string | null>(() => {
     try {
@@ -830,6 +866,7 @@ export default function App() {
     fen?: string;
     moves?: Move[];
     fens?: string[];
+    moveTimesMs?: number[];
     variant: ChessVariant;
   } | null>(null);
 
@@ -880,7 +917,7 @@ export default function App() {
     return () => window.removeEventListener('hashchange', applyHashRoute);
   }, []);
 
-  // Global '?' Keyboard Shortcuts modal toggle & 'M' sound mute toggle
+  // Global '?' Keyboard Shortcuts modal toggle, 'M' sound mute toggle, and 'V' voice analysis toggle
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -894,6 +931,17 @@ export default function App() {
       } else if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         setPrefs((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }));
+      } else if ((e.key === 'v' || e.key === 'V') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setPrefs((prev) => {
+          const nextVoice = !prev.voiceEnabled;
+          if (nextVoice) {
+            announceAnalysisText('Voice analysis reading enabled', true);
+          } else {
+            stopSpeech();
+          }
+          return { ...prev, voiceEnabled: nextVoice };
+        });
       } else if (e.key === 'Escape') {
         setShortcutsOpen(false);
       }
@@ -1015,11 +1063,21 @@ export default function App() {
 
   const handleApplyRatingDelta = (category: RatingCategory, delta: number) => {
     setUserRatings((prev) => {
-      const nextVal = Math.max(400, prev[category] + delta);
+      const currentVal = prev[category] ?? 1500;
+      const nextVal = Math.max(400, currentVal + delta);
       const today = new Date().toISOString().slice(0, 10);
+      const prevEntry = prev.glicko?.[category] ?? { ...DEFAULT_GLICKO2_ENTRY, r: currentVal };
       return {
         ...prev,
         [category]: nextVal,
+        glicko: {
+          ...(prev.glicko || {}),
+          [category]: {
+            ...prevEntry,
+            r: nextVal,
+            peak: Math.max(prevEntry.peak ?? nextVal, nextVal),
+          },
+        },
         history: [...prev.history.slice(-29), { date: today, category, rating: nextVal }],
       };
     });
@@ -1039,6 +1097,7 @@ export default function App() {
     fen?: string;
     moves?: Move[];
     fens?: string[];
+    moveTimesMs?: number[];
     variant: ChessVariant;
   }) => {
     setAnalysisPayload(payload);
@@ -1140,6 +1199,12 @@ export default function App() {
 
   return (
     <div className={`min-h-screen flex flex-col transition-colors ${bgClasses[prefs.bgTheme]}`}>
+      {showStartupSplash && (
+        <StartupSplash
+          isDark={prefs.theme === 'dark'}
+          onComplete={() => setShowStartupSplash(false)}
+        />
+      )}
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-40 border-b border-stone-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-sm">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
@@ -1274,6 +1339,25 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setPrefs((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))}
+              aria-pressed={prefs.soundEnabled}
+              aria-label={prefs.soundEnabled ? 'Mute sound (Shortcut: M)' : 'Unmute sound (Shortcut: M)'}
+              title={prefs.soundEnabled ? 'Sound On · Press M to mute' : 'Sound Muted · Press M to unmute'}
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                prefs.soundEnabled
+                  ? 'border-emerald-600/40 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50'
+                  : 'border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-500 dark:text-zinc-400 hover:bg-stone-100 dark:hover:bg-zinc-800'
+              }`}
+            >
+              {prefs.soundEnabled ? (
+                <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5 text-stone-400 dark:text-zinc-500" />
+              )}
+              <AudioVisualizer active={prefs.soundEnabled} size="xs" />
+            </button>
+            <button
+              type="button"
               onClick={() => setShareModalOpen(true)}
               className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
               title="Share direct session URL & QR code"
@@ -1339,6 +1423,35 @@ export default function App() {
               const won =
                 (userCol === 'w' && rec.result === '1-0') ||
                 (userCol === 'b' && rec.result === '0-1');
+              const draw = rec.result === '1/2-1/2';
+              const score: 0 | 0.5 | 1 = won ? 1 : draw ? 0.5 : 0;
+              const cat = classifyRatingCategory(rec.variant, rec.timeControl);
+              const opponentR = userCol === 'w' ? rec.blackElo : rec.whiteElo;
+
+              setUserRatings((prev) => {
+                const baseRating = prev[cat] ?? 1500;
+                const currentEntry = prev.glicko?.[cat] ?? {
+                  ...DEFAULT_GLICKO2_ENTRY,
+                  r: baseRating,
+                };
+                const updatedEntry = updateGlicko2Rating(currentEntry, [
+                  { opponentR: opponentR || 1500, opponentRd: 90, score },
+                ]);
+                const today = new Date().toISOString().slice(0, 10);
+                return {
+                  ...prev,
+                  [cat]: updatedEntry.r,
+                  glicko: {
+                    ...(prev.glicko || {}),
+                    [cat]: updatedEntry,
+                  },
+                  history: [
+                    ...prev.history.slice(-29),
+                    { date: today, category: cat, rating: updatedEntry.r },
+                  ],
+                };
+              });
+
               setProgression((prev) =>
                 applyProgressionEvent(prev, {
                   type: 'game_completed',
@@ -1418,9 +1531,16 @@ export default function App() {
               <StudiesView
                 prefs={prefs}
                 games={games}
+                userRatings={userRatings}
                 onOpenGameInAnalysis={(g) =>
-                  handleOpenAnalysis({ moves: g.moves, fens: g.fens, variant: g.variant })
+                  handleOpenAnalysis({
+                    moves: g.moves,
+                    fens: g.fens,
+                    moveTimesMs: g.moveTimesMs,
+                    variant: g.variant,
+                  })
                 }
+                onPlayFromPosition={handlePlayFromPosition}
               />
             )}
           </div>
@@ -1462,6 +1582,7 @@ export default function App() {
             authToken={authToken}
             onOpenAuth={openAuthModal}
             initialTournamentId={initialTournamentId}
+            onOpenGameInAnalysis={(payload) => handleOpenAnalysis(payload)}
             onActiveTournamentChange={setTournamentShareInfo}
           />
         )}
@@ -1548,6 +1669,19 @@ export default function App() {
         prefs={prefs}
         onChange={setPrefs}
         unlockedCosmetics={progression.unlockedCosmetics}
+        onOpenEcosystem={() => setEcoModalOpen(true)}
+      />
+
+      <AccountEcosystemModal
+        open={ecoModalOpen}
+        onClose={() => setEcoModalOpen(false)}
+        authUser={authUser}
+        authToken={authToken}
+        prefs={prefs}
+        onChangePrefs={setPrefs}
+        userRatings={userRatings}
+        games={games}
+        onAccountClosed={handleLogout}
       />
 
       <AuthModal
@@ -1628,50 +1762,106 @@ export default function App() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div className="space-y-2">
-                <div className="font-semibold uppercase tracking-wider text-[11px] text-stone-500 dark:text-zinc-400">
-                  Move Navigation
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 text-xs">
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <div className="font-semibold uppercase tracking-wider text-[11px] text-stone-500 dark:text-zinc-400">
+                    Move Navigation
+                  </div>
+                  <div className="space-y-1.5">
+                    {[
+                      ['← / →', 'Previous / Next move'],
+                      ['↑ / ↓', 'Start / End of game'],
+                      ['Space', 'Play top engine move (Analysis)'],
+                      ['F', 'Flip board orientation'],
+                      ['X', 'Toggle engine threat arrow'],
+                      ['Z', 'Toggle Zen focus mode'],
+                    ].map(([key, desc]) => (
+                      <div key={key} className="flex items-center justify-between gap-2">
+                        <span className="text-stone-700 dark:text-zinc-300">{desc}</span>
+                        <kbd className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono text-[11px] text-stone-800 dark:text-zinc-200 shrink-0">
+                          {key}
+                        </kbd>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="space-y-1.5">
-                  {[
-                    ['← / →', 'Previous / Next move'],
-                    ['↑ / ↓', 'Start / End of game'],
-                    ['Space', 'Play top engine move (Analysis)'],
-                    ['F', 'Flip board orientation'],
-                    ['X', 'Toggle engine threat arrow'],
-                    ['Z', 'Toggle Zen focus mode'],
-                  ].map(([key, desc]) => (
-                    <div key={key} className="flex items-center justify-between gap-2">
-                      <span className="text-stone-700 dark:text-zinc-300">{desc}</span>
-                      <kbd className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono text-[11px] text-stone-800 dark:text-zinc-200 shrink-0">
-                        {key}
+
+                <div className="space-y-2 pt-2 border-t border-stone-100 dark:border-zinc-800">
+                  <div className="font-semibold uppercase tracking-wider text-[11px] text-stone-500 dark:text-zinc-400">
+                    Audio
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-stone-700 dark:text-zinc-300">
+                      Toggle sound enabled / disabled
+                    </span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      <AudioVisualizer active={prefs.soundEnabled} size="xs" />
+                      <kbd className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono text-[11px] text-stone-800 dark:text-zinc-200">
+                        M
                       </kbd>
-                    </div>
-                  ))}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-stone-100 dark:border-zinc-800">
+                  <div className="font-semibold uppercase tracking-wider text-[11px] text-stone-500 dark:text-zinc-400">
+                    Voice
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-stone-700 dark:text-zinc-300">
+                      Toggle voice-enabled analysis reading
+                    </span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      <AudioVisualizer active={!!prefs.voiceEnabled} variant="ring" size="xs" />
+                      <kbd className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono text-[11px] text-stone-800 dark:text-zinc-200">
+                        V
+                      </kbd>
+                    </span>
+                  </div>
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="font-semibold uppercase tracking-wider text-[11px] text-stone-500 dark:text-zinc-400">
-                  Board Annotations & Help
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <div className="font-semibold uppercase tracking-wider text-[11px] text-stone-500 dark:text-zinc-400">
+                    Board Annotations
+                  </div>
+                  <div className="space-y-1.5">
+                    {[
+                      ['Right-Click', 'Green circle / arrow'],
+                      ['Shift + Right', 'Red circle / arrow'],
+                      ['Alt + Right', 'Blue circle / arrow'],
+                      ['Shift+Alt+Right', 'Yellow circle / arrow'],
+                    ].map(([key, desc]) => (
+                      <div key={key} className="flex items-center justify-between gap-2">
+                        <span className="text-stone-700 dark:text-zinc-300">{desc}</span>
+                        <kbd className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono text-[11px] text-stone-800 dark:text-zinc-200 shrink-0">
+                          {key}
+                        </kbd>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="space-y-1.5">
-                  {[
-                    ['Right-Click', 'Green circle / arrow'],
-                    ['Shift + Right', 'Red circle / arrow'],
-                    ['Alt + Right', 'Blue circle / arrow'],
-                    ['Shift+Alt+Right', 'Yellow circle / arrow'],
-                    ['M', 'Toggle sound mute / unmute'],
-                    ['?', 'Toggle this shortcuts modal'],
-                  ].map(([key, desc]) => (
-                    <div key={key} className="flex items-center justify-between gap-2">
-                      <span className="text-stone-700 dark:text-zinc-300">{desc}</span>
-                      <kbd className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono text-[11px] text-stone-800 dark:text-zinc-200 shrink-0">
-                        {key}
-                      </kbd>
-                    </div>
-                  ))}
+
+                <div className="space-y-2 pt-2 border-t border-stone-100 dark:border-zinc-800">
+                  <div className="font-semibold uppercase tracking-wider text-[11px] text-stone-500 dark:text-zinc-400">
+                    Help
+                  </div>
+                  <div className="space-y-1.5">
+                    {[
+                      ['?', 'Toggle this shortcuts modal'],
+                      ['M', 'Quick toggle sound mute / unmute'],
+                      ['Esc', 'Close active dialog'],
+                    ].map(([key, desc]) => (
+                      <div key={`help-${key}`} className="flex items-center justify-between gap-2">
+                        <span className="text-stone-700 dark:text-zinc-300">{desc}</span>
+                        <kbd className="px-2 py-0.5 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 font-mono text-[11px] text-stone-800 dark:text-zinc-200 shrink-0">
+                          {key}
+                        </kbd>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1689,6 +1879,14 @@ export default function App() {
           </div>
         </div>
       )}
+      <SocialOverlayBar
+        prefs={prefs}
+        authUser={authUser}
+        authToken={authToken}
+        visitorId={visitorId}
+        onNavigateTab={setActiveTab}
+        onChallengeFriend={handleChallengeVariant}
+      />
     </div>
   );
 }

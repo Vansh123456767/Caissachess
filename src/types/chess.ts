@@ -102,6 +102,8 @@ export interface AnalyzedMove {
   classification: 'Brilliant' | 'Best' | 'Great' | 'Good' | 'Inaccuracy' | 'Mistake' | 'Blunder';
 }
 
+export type EngineSearchMode = 'standard' | 'grandmaster';
+
 export interface GameRecord {
   id: string;
   white: string;
@@ -119,9 +121,25 @@ export interface GameRecord {
   openingEco?: string;
   openingName?: string;
   userColor?: PieceColor;
+  moveTimesMs?: number[];
   accuracy?: { w: number; b: number };
   acpl?: { w: number; b: number };
   analysis?: AnalyzedMove[];
+}
+
+export interface TournamentGameRecord {
+  id: string;
+  tournamentId: string;
+  round?: number;
+  white: string;
+  black: string;
+  result: '1-0' | '0-1' | '1/2-1/2';
+  reason?: string;
+  variant: ChessVariant;
+  timeControl: string;
+  pgn: string;
+  moveCount?: number;
+  createdAt: string;
 }
 
 export interface ConditionalPremove {
@@ -150,6 +168,14 @@ export interface BoardAnnotation {
   squares: { square: string; color: string }[];
 }
 
+export interface StudyLessonQuiz {
+  enabled: boolean;
+  prompt?: string;
+  targetPly?: number;
+  hint?: string;
+  moveFeedback?: Record<string, string>; // uci -> feedback comment
+}
+
 export interface StudyChapter {
   id: string;
   title: string;
@@ -158,8 +184,22 @@ export interface StudyChapter {
   moves: Move[];
   fens: string[];
   comments: Record<number, string>; // ply -> text comment
-  nags: Record<number, string>; // ply -> '!' | '?' | '!!' | '!?' | '?!' | '??'
+  nags: Record<number, string>; // ply -> '!' | '?' | '!!' | '!?' | '?!' | '??' | '□' | '∞' | '±' | '∓' | '+=' | '=+' | 'N' | '⇆'
   annotations: Record<number, BoardAnnotation>; // ply -> drawings
+  tree?: VariationNode;
+  lessonQuiz?: StudyLessonQuiz;
+  chapterKind?: 'lesson' | 'revision' | 'grand-revision';
+  revisesChapterId?: string;
+  revisesChapterNumber?: number;
+  revisionMastered?: boolean;
+}
+
+export type StudyVisibility = 'public' | 'unlisted' | 'private';
+
+export interface StudyCollaborator {
+  username: string;
+  role: 'contributor' | 'viewer';
+  addedAt?: string;
 }
 
 export interface Study {
@@ -168,6 +208,10 @@ export interface Study {
   author: string;
   description: string;
   updatedAt: number;
+  visibility?: StudyVisibility;
+  collaborators?: StudyCollaborator[];
+  studyMode?: 'standard' | 'spaced-revision';
+  revisionCycleCount?: number;
   chapters: StudyChapter[];
 }
 
@@ -180,6 +224,10 @@ export interface Puzzle {
   solutionUci: string[]; // Alternating player move, opponent reply, player move...
   playerColor: PieceColor;
   source?: string; // e.g. 'Curated' or 'From Your Game'
+  openingTag?: string;
+  timeControlTag?: string;
+  upvotes?: number;
+  downvotes?: number;
 }
 
 export interface LessonStep {
@@ -208,10 +256,15 @@ export interface TournamentPlayer {
   streak: number;
   gamesPlayed: number;
   buchholz?: number;
+  buchholzCut1?: number;
+  sonnebornBerger?: number;
   team?: string;
-  title?: string;
+  title?: ChessTitleBadge | string;
   isBot?: boolean;
   isUser?: boolean;
+  hadBye?: boolean;
+  opponents?: string[];
+  results?: { oppId: string; oppRating: number; score: 0 | 0.5 | 1; berserk?: boolean }[];
 }
 
 export type PlanTier = 'free' | 'pro' | 'max';
@@ -250,6 +303,24 @@ export interface PaymentReceipt {
   razorpayPaymentId?: string;
 }
 
+export type ChessTitleBadge =
+  | 'GM'
+  | 'IM'
+  | 'FM'
+  | 'CM'
+  | 'NM'
+  | 'WGM'
+  | 'WIM'
+  | 'WFM'
+  | 'LM';
+
+export type SupporterFlairId =
+  | 'none'
+  | 'wings-emerald'
+  | 'wings-gold'
+  | 'patron-crown'
+  | 'caissa-flame';
+
 export interface AuthUser {
   id: string;
   username: string;
@@ -258,6 +329,19 @@ export interface AuthUser {
   plan?: PlanTier;
   quota?: DailyQuotaUsage;
   isBot?: boolean;
+  title?: ChessTitleBadge;
+  flair?: SupporterFlairId;
+  fairPlayFlag?: boolean;
+  fairPlayReason?: string;
+  vacationUntil?: string | null;
+}
+
+export interface TournamentEntryConditions {
+  minRating?: number;
+  maxRating?: number;
+  minGames?: number;
+  requiredTeam?: string;
+  minAccountAgeDays?: number;
 }
 
 export interface Tournament {
@@ -265,6 +349,13 @@ export interface Tournament {
   name: string;
   format: 'arena' | 'swiss';
   isTeamBattle?: boolean;
+  teamLeaderCountCap?: number; // Top 3 / 5 / 10 / 20 per team
+  isMarathon?: boolean;
+  isPrivate?: boolean;
+  hasPassword?: boolean;
+  chatLocked?: boolean;
+  conditions?: TournamentEntryConditions;
+  scheduleTag?: 'Titled' | 'Shield' | 'Marathon' | 'Daily' | 'Custom';
   variant: ChessVariant;
   timeControl: string;
   durationMinutes?: number; // Arena
@@ -290,11 +381,12 @@ export interface Team {
 
 export interface ForumPost {
   id: string;
-  category: 'General' | 'Game Analysis' | 'Variants' | 'Feedback' | 'Blog';
+  category: 'General' | 'Game Analysis' | 'Variants' | 'Feedback' | 'Blog' | 'Off-Topic';
   title: string;
   author: string;
   createdAt: string;
   body: string;
+  upvotes?: number;
   replies: { id: string; author: string; text: string; createdAt: string }[];
   isBlog?: boolean;
 }
@@ -305,6 +397,7 @@ export interface Friend {
   rating: number;
   title?: string;
   online: boolean;
+  status?: 'online' | 'playing' | 'study' | 'offline';
   bio: string;
 }
 
@@ -314,6 +407,26 @@ export interface DirectMessage {
   sender: 'me' | 'them';
   text: string;
   timestamp: string;
+}
+
+export interface ServerDmMessage {
+  id: string;
+  fromUser: string;
+  toUser: string;
+  body: string;
+  createdAt: string;
+  readAt?: string | null;
+}
+
+export interface NotificationItem {
+  id: string;
+  username: string;
+  kind: 'dm' | 'challenge' | 'correspondence' | 'study' | 'tournament' | 'homework' | 'system';
+  title: string;
+  body: string;
+  linkTab?: 'play' | 'analysis' | 'puzzles' | 'tournaments' | 'community';
+  read: boolean;
+  createdAt: string;
 }
 
 export type ThemeMode = 'light' | 'dark';
@@ -343,14 +456,45 @@ export type BgThemeId = 'clean' | 'warm-linen' | 'obsidian-grid' | 'forest-slate
 export type SoundThemeId = 'standard' | 'wood' | 'futuristic' | 'retro' | 'shogi';
 export type MoveMethodId = 'both' | 'click' | 'drag';
 
-export type RatingCategory = 'bullet' | 'blitz' | 'rapid' | 'classical' | 'chess960';
+export type RatingCategory =
+  | 'ultrabullet'
+  | 'bullet'
+  | 'blitz'
+  | 'rapid'
+  | 'classical'
+  | 'chess960'
+  | 'crazyhouse'
+  | 'atomic'
+  | 'antichess'
+  | 'horde'
+  | 'kingOfTheHill'
+  | 'threeCheck'
+  | 'racingKings';
+
+export interface Glicko2RatingEntry {
+  r: number;
+  rd: number;
+  vol: number;
+  games?: number;
+  peak?: number;
+  peakDate?: string;
+}
 
 export interface UserRatings {
+  ultrabullet?: number;
   bullet: number;
   blitz: number;
   rapid: number;
   classical: number;
   chess960: number;
+  crazyhouse?: number;
+  atomic?: number;
+  antichess?: number;
+  horde?: number;
+  kingOfTheHill?: number;
+  threeCheck?: number;
+  racingKings?: number;
+  glicko?: Partial<Record<RatingCategory, Glicko2RatingEntry>>;
   history: { date: string; category: RatingCategory; rating: number }[];
 }
 
@@ -391,6 +535,87 @@ export type LanguageCode =
   | 'en' | 'es' | 'fr' | 'de' | 'pt' | 'it' | 'ru' | 'ja' | 'zh' | 'hi'
   | 'ar' | 'pl' | 'nl' | 'tr' | 'ko' | 'sv' | 'no' | 'cs' | 'uk' | 'el';
 
+export type BlindfoldMode = 'none' | 'w' | 'b' | 'all' | 'progressive';
+export type CastlingStyle = 'king2' | 'rook' | 'both';
+export type AutoDrawClaimPolicy = 'always' | 'under30' | 'manual';
+export type TenthsDisplayPolicy = 'always' | 'under10' | 'never';
+export type TakebackPolicy = 'never' | 'casual' | 'always';
+export type AutoRematchPolicy = 'manual' | 'casual' | 'always';
+export type InsightsPrivacy = 'public' | 'friends' | 'private';
+export type EngineBackendId = 'built-in' | 'stockfish-wasm' | 'fairy-variant';
+
+export interface VariationNode {
+  id: string;
+  ply: number;
+  san: string;
+  uci: string;
+  fen: string;
+  comment?: string;
+  nag?: string;
+  clk?: string;
+  evalCp?: number;
+  children: VariationNode[];
+}
+
+export interface EngineLinePv {
+  multipv: number;
+  scoreCp: number;
+  mate?: number;
+  pvSan: string[];
+  pvUci: string[];
+  depth: number;
+  nodes: number;
+}
+
+export interface BroadcastBoard {
+  id: string;
+  round: number;
+  white: string;
+  whiteTitle?: string;
+  whiteFed?: string;
+  whiteElo?: number;
+  black: string;
+  blackTitle?: string;
+  blackFed?: string;
+  blackElo?: number;
+  result: string;
+  evalCp: number;
+  fen: string;
+  pgn: string;
+  lastMoveSan?: string;
+}
+
+export interface BroadcastEvent {
+  id: string;
+  title: string;
+  slug?: string;
+  pgnUrl?: string;
+  status: 'live' | 'upcoming' | 'finished';
+  lastSyncedAt?: string;
+  rounds: BroadcastBoard[];
+}
+
+export interface HomeworkAssignment {
+  id: string;
+  coach: string;
+  student: string;
+  title: string;
+  themeOrStudyId: string;
+  targetCount: number;
+  completedCount: number;
+  completedIds: string[];
+  createdAt: string;
+}
+
+export interface ApiTokenRecord {
+  id: string;
+  label: string;
+  prefix: string;
+  scopes: string[];
+  lastUsedAt?: string | null;
+  createdAt: string;
+}
+
 export interface UserPreferences {
   theme: ThemeMode;
   boardTheme: BoardThemeId;
@@ -404,7 +629,16 @@ export interface UserPreferences {
   highlightLegalMoves: boolean;
   showLastMove?: boolean;
   blindfoldPieces?: boolean;
+  blindfoldMode?: BlindfoldMode;
   pieceScale?: 'normal' | 'large';
+  boardPxSize?: number;
+  board3d?: boolean;
+  castlingStyle?: CastlingStyle;
+  autoDrawClaim?: AutoDrawClaimPolicy;
+  lowTimeAlertSec?: 10 | 15 | 20 | 30;
+  tenthsDisplay?: TenthsDisplayPolicy;
+  takebackPolicy?: TakebackPolicy;
+  autoRematch?: AutoRematchPolicy;
   autoQueen?: boolean;
   confirmMove?: boolean;
   premoveEnabled?: boolean;
@@ -413,6 +647,17 @@ export interface UserPreferences {
   keyboardCursor?: boolean;
   voiceControl?: boolean;
   progressiveBlindfold?: boolean;
+  screenReaderMode?: boolean;
+  kidMode?: boolean;
+  insightsPrivacy?: InsightsPrivacy;
+  titleBadge?: ChessTitleBadge | '';
+  supporterFlair?: SupporterFlairId;
+  vacationUntil?: string | null;
+  engineMultiPv?: number;
+  engineThreads?: number;
+  engineHashMb?: number;
+  engineBackend?: EngineBackendId;
+  sanKeyboardInput?: boolean;
   boardBorder?: BoardBorderId;
   equippedFrame?: AvatarFrameId;
   moveMethod?: MoveMethodId;
@@ -420,4 +665,5 @@ export interface UserPreferences {
   isBot?: boolean;
   username: string;
 }
+
 

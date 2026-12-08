@@ -1,6 +1,7 @@
 import {
   AnalyzedMove,
   BoardState,
+  EngineSearchMode,
   Move,
   PieceColor,
   PieceType,
@@ -266,9 +267,10 @@ interface SearchContext {
   nodes: number;
   deadlineMs: number;
   aborted: boolean;
+  maxQDepth: number;
 }
 
-function createSearchContext(budgetMs = 600): SearchContext {
+function createSearchContext(budgetMs = 600, maxQDepth = 2): SearchContext {
   return {
     tt: new Map<number, TTEntry>(),
     killers1: new Int32Array(MAX_PLY),
@@ -277,6 +279,7 @@ function createSearchContext(budgetMs = 600): SearchContext {
     nodes: 0,
     deadlineMs: Date.now() + budgetMs,
     aborted: false,
+    maxQDepth,
   };
 }
 
@@ -516,7 +519,7 @@ function negamax(
   }
 
   if (effectiveDepth <= 0) {
-    return quiescence(state, alpha, beta, 2, ply, ctx);
+    return quiescence(state, alpha, beta, ctx.maxQDepth, ply, ctx);
   }
 
   const origAlpha = alpha;
@@ -835,7 +838,8 @@ export function analyzePositionMultiPv(
   depth = 4,
   sharedCtx?: SearchContext,
   rootMoveUcis?: string[],
-  targetElo = 2600
+  targetElo = 2600,
+  searchMode: EngineSearchMode = 'standard'
 ): EngineLine[] {
   const allRootLegal = orderMoves(getLegalMoves(state));
   if (allRootLegal.length === 0) return [];
@@ -852,12 +856,21 @@ export function analyzePositionMultiPv(
   const turnSign = state.turn === 'w' ? 1 : -1;
   const baseDepth =
     state.variant === 'crazyhouse' || state.variant === 'horde'
-      ? Math.min(2, Math.max(1, depth))
+      ? Math.min(searchMode === 'grandmaster' ? 3 : 2, Math.max(1, depth))
       : Math.max(1, depth);
   const effectiveDepth = Math.min(baseDepth, eloDepthCap);
 
+  const isGrandmaster = searchMode === 'grandmaster';
   const budgetMs = sharedCtx
     ? 140
+    : isGrandmaster
+    ? effectiveDepth >= 7
+      ? 2400
+      : effectiveDepth >= 6
+      ? 1700
+      : effectiveDepth >= 5
+      ? 1100
+      : 650
     : effectiveDepth >= 6
     ? 1100
     : effectiveDepth === 5
@@ -866,7 +879,7 @@ export function analyzePositionMultiPv(
     ? 450
     : 260;
 
-  const ctx = sharedCtx ?? createSearchContext(budgetMs);
+  const ctx = sharedCtx ?? createSearchContext(budgetMs, isGrandmaster ? 4 : 2);
   if (sharedCtx) {
     resetContextBudget(ctx, budgetMs);
   }
