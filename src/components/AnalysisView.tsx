@@ -28,7 +28,7 @@ import {
   runFairPlayHeuristicAudit,
   serializeAnnotatedPgn,
 } from '../utils/lichessPgn';
-import { getPlanLimits, normalizeQuotaUsage, PLAN_CATALOG } from '../data/plans';
+import { getPlanLimits, normalizeQuotaUsage, PLAN_CATALOG } from '../catalog/plans';
 import {
   coordToSq,
   createInitialState,
@@ -61,8 +61,8 @@ import {
   detectOpeningFromMoves,
   GLOBAL_OPENING_TREE,
   OPENING_CATALOG,
-} from '../data/openings';
-import { TABLEBASE_PRESETS } from '../data/puzzlesAndLessons';
+} from '../catalog/openings';
+import { TABLEBASE_PRESETS } from '../catalog/puzzlesAndLessons';
 import { ChessBoard, BOARD_THEMES } from './ChessBoard';
 import { ChessPiece } from './ChessPiece';
 import { EvalBar } from './EvalBar';

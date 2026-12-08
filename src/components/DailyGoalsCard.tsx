@@ -4,7 +4,7 @@ import {
   DAILY_ALL_GOALS_BONUS_XP,
   getLevelFromXp,
   ProgressionState,
-} from '../data/progression';
+} from '../catalog/progression';
 import {
   Award,
   CheckCircle2,

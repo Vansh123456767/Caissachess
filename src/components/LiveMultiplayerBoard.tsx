@@ -17,7 +17,7 @@ import {
   sanToMove,
   VARIANTS,
 } from '../engine/chessEngine';
-import { detectOpeningFromMoves } from '../data/openings';
+import { detectOpeningFromMoves } from '../catalog/openings';
 import { ChessBoard, QueuedPremove } from './ChessBoard';
 import { MaterialStrip } from './MaterialStrip';
 import { soundFX } from '../utils/sound';

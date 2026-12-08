@@ -6,7 +6,7 @@ import {
   Puzzle,
   UserPreferences,
 } from '../types/chess';
-import { CURATED_PUZZLES } from '../data/puzzlesAndLessons';
+import { CURATED_PUZZLES } from '../catalog/puzzlesAndLessons';
 import { makeMove, moveToUci, parseFen, sanToMove, toFen, uciToMove } from '../engine/chessEngine';
 import { ChessBoard } from './ChessBoard';
 import { soundFX } from '../utils/sound';

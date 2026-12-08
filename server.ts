@@ -13,8 +13,8 @@ import {
   getPuzzleDifficulty,
   type PuzzleDifficulty,
   type PuzzleSortOrder,
-} from './src/data/puzzleCatalog.ts';
-import { getDailyPuzzleForDate } from './src/data/dailyPuzzles.ts';
+} from './src/catalog/puzzleCatalog.ts';
+import { getDailyPuzzleForDate } from './src/catalog/dailyPuzzles.ts';
 import {
   getPlanLimits,
   getTodayQuotaDate,
@@ -22,7 +22,7 @@ import {
   PLAN_CATALOG,
   type DailyQuotaUsage,
   type PlanTier,
-} from './src/data/plans.ts';
+} from './src/catalog/plans.ts';
 import {
   createInitialState,
   evaluateGameResult,

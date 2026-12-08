@@ -19,7 +19,7 @@ import {
   toFen,
 } from '../engine/chessEngine';
 import { findBestMove } from '../engine/aiSearch';
-import { OPENING_ROULETTE_PRESETS } from '../data/wildModes';
+import { OPENING_ROULETTE_PRESETS } from '../catalog/wildModes';
 import { ChessBoard } from './ChessBoard';
 import { ChessPiece } from './ChessPiece';
 import { soundFX } from '../utils/sound';

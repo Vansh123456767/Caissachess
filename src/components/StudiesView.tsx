@@ -31,7 +31,7 @@ import {
   SPACED_REVISION_STUDY_ID,
   build121SpacedRevisionStudy,
   interleaveStudyWithRevisions,
-} from '../data/spacedRevisionStudy';
+} from '../catalog/spacedRevisionStudy';
 import {
   ArrowRight,
   BarChart3,

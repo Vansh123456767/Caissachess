@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AuthUser, PlanTier } from '../types/chess';
-import { PLAN_CATALOG } from '../data/plans';
+import { PLAN_CATALOG } from '../catalog/plans';
 import {
   Check,
   Crown,

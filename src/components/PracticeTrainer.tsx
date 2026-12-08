@@ -4,7 +4,7 @@ import {
   PRACTICE_DRILLS,
   PracticeCategory,
   PracticeDrill,
-} from '../data/practiceDrills';
+} from '../catalog/practiceDrills';
 import {
   evaluateGameResult,
   makeMove,

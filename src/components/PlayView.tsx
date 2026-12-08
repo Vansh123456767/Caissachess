@@ -35,8 +35,8 @@ import {
   VARIANTS,
 } from '../engine/chessEngine';
 import { findBestMove } from '../engine/aiSearch';
-import { detectOpeningFromMoves } from '../data/openings';
-import { BOSS_RUSH_STAGES, OPENING_ROULETTE_PRESETS } from '../data/wildModes';
+import { detectOpeningFromMoves } from '../catalog/openings';
+import { BOSS_RUSH_STAGES, OPENING_ROULETTE_PRESETS } from '../catalog/wildModes';
 import { ChessBoard, QueuedPremove } from './ChessBoard';
 import { MaterialStrip } from './MaterialStrip';
 import { OtbClockView } from './OtbClockView';

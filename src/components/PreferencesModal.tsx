@@ -9,7 +9,7 @@ import {
   SoundThemeId,
   UserPreferences,
 } from '../types/chess';
-import { LANGUAGES } from '../data/i18n';
+import { LANGUAGES } from '../catalog/i18n';
 import { BOARD_THEMES } from './ChessBoard';
 import { ChessPiece } from './ChessPiece';
 import { soundFX, stopSpeech } from '../utils/sound';

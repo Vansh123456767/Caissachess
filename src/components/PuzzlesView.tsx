@@ -13,25 +13,25 @@ import {
   getPlanLimits,
   normalizeQuotaUsage,
   PLAN_CATALOG,
-} from '../data/plans';
+} from '../catalog/plans';
 import {
   CHESS_LESSONS,
   CURATED_PUZZLES,
   getPuzzleDifficulty,
   type PuzzleDifficulty,
   type PuzzleSortOrder,
-} from '../data/puzzlesAndLessons';
+} from '../catalog/puzzlesAndLessons';
 import {
   DAILY_PUZZLE_DATABASE,
   DailyPuzzleEntry,
   formatLocalDateKey,
   getDailyPuzzleForDate,
-} from '../data/dailyPuzzles';
+} from '../catalog/dailyPuzzles';
 import {
   ENDGAME_CATEGORIES,
   EndgameCategoryId,
   generateEndgamePosition,
-} from '../data/endgameTrainer';
+} from '../catalog/endgameTrainer';
 import {
   evaluateGameResult,
   makeMove,

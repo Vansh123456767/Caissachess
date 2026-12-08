@@ -7,7 +7,7 @@ import {
   PaymentReceipt,
   PlanTier,
 } from '../types/chess';
-import { PLAN_CATALOG, getPlanLimits, normalizeQuotaUsage } from '../data/plans';
+import { PLAN_CATALOG, getPlanLimits, normalizeQuotaUsage } from '../catalog/plans';
 import {
   ArrowLeft,
   Building2,

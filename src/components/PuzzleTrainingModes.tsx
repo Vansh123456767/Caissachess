@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AuthUser, Move, Puzzle, UserPreferences } from '../types/chess';
-import { CURATED_PUZZLES } from '../data/puzzlesAndLessons';
-import { VISUALIZATION_DRILLS } from '../data/wildModes';
+import { CURATED_PUZZLES } from '../catalog/puzzlesAndLessons';
+import { VISUALIZATION_DRILLS } from '../catalog/wildModes';
 import { makeMove, moveToUci, parseFen, sanToMove, toFen, uciToMove } from '../engine/chessEngine';
 import { ChessBoard } from './ChessBoard';
 import { soundFX } from '../utils/sound';

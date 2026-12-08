@@ -17,7 +17,7 @@ import {
   SEASON_NAME,
   SEASON_PASS_TIERS,
   TROPHY_CATALOG,
-} from '../data/progression';
+} from '../catalog/progression';
 import {
   Award,
   Brain,

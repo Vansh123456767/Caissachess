@@ -25,35 +25,52 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
     const fadeDurationMs = prefersReducedMotion ? 150 : 320;
 
     let rafId = 0;
+    let intervalId: number | undefined;
     let holdTimer: number | undefined;
     let doneTimer: number | undefined;
-    const startTime = performance.now();
+    let finished = false;
+    const startWallTime = Date.now();
 
-    const tick = (now: number) => {
-      const elapsed = now - startTime;
+    const finishLoading = () => {
+      if (finished) return;
+      finished = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (intervalId !== undefined) window.clearInterval(intervalId);
+      setProgress(100);
+      holdTimer = window.setTimeout(() => {
+        setFadingOut(true);
+        doneTimer = window.setTimeout(() => {
+          onCompleteRef.current();
+        }, fadeDurationMs);
+      }, holdDurationMs);
+    };
+
+    const updateProgress = () => {
+      if (finished) return;
+      const elapsed = Math.max(0, Date.now() - startWallTime);
       const t = Math.min(1, elapsed / fillDurationMs);
-      // Steady, natural progression across the full 6+ seconds without stalling near 99%
       const smooth = -(Math.cos(Math.PI * t) - 1) / 2;
       const eased = 0.45 * t + 0.55 * smooth;
       setProgress(eased * 100);
+      if (t >= 1) {
+        finishLoading();
+      }
+    };
 
-      if (t < 1) {
+    const tick = () => {
+      updateProgress();
+      if (!finished) {
         rafId = window.requestAnimationFrame(tick);
-      } else {
-        setProgress(100);
-        holdTimer = window.setTimeout(() => {
-          setFadingOut(true);
-          doneTimer = window.setTimeout(() => {
-            onCompleteRef.current();
-          }, fadeDurationMs);
-        }, holdDurationMs);
       }
     };
 
     rafId = window.requestAnimationFrame(tick);
+    intervalId = window.setInterval(updateProgress, 50);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      finished = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (intervalId !== undefined) window.clearInterval(intervalId);
       if (holdTimer !== undefined) window.clearTimeout(holdTimer);
       if (doneTimer !== undefined) window.clearTimeout(doneTimer);
     };

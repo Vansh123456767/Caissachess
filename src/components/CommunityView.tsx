@@ -31,13 +31,13 @@ import {
   INITIAL_FORUM_POSTS,
   INITIAL_FRIENDS,
   INITIAL_TEAMS,
-} from '../data/puzzlesAndLessons';
+} from '../catalog/puzzlesAndLessons';
 import {
   DAILY_ALL_GOALS_BONUS_XP,
   getLevelFromXp,
   loadProgressionState,
   type ProgressionState,
-} from '../data/progression';
+} from '../catalog/progression';
 import { ChessBoard } from './ChessBoard';
 import { EvalBar } from './EvalBar';
 import { isBotAccount } from '../utils/botFilter';

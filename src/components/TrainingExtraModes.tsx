@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CURATED_PUZZLES } from '../data/puzzlesAndLessons';
+import { CURATED_PUZZLES } from '../catalog/puzzlesAndLessons';
 import {
   coordToSq,
   createInitialState,

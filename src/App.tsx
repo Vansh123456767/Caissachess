@@ -21,10 +21,10 @@ import {
   getTodayQuotaDate,
   normalizeQuotaUsage,
   PLAN_CATALOG,
-} from './data/plans';
+} from './catalog/plans';
 import { parseFen, parsePgn, VARIANTS } from './engine/chessEngine';
-import { detectOpeningFromMoves } from './data/openings';
-import { LANGUAGES, translate } from './data/i18n';
+import { detectOpeningFromMoves } from './catalog/openings';
+import { LANGUAGES, translate } from './catalog/i18n';
 import { PlayView } from './components/PlayView';
 import { AnalysisView } from './components/AnalysisView';
 import { StudiesView } from './components/StudiesView';
@@ -52,7 +52,7 @@ import {
   loadProgressionState,
   ProgressionState,
   saveProgressionState,
-} from './data/progression';
+} from './catalog/progression';
 import { AudioVisualizer } from './components/AudioVisualizer';
 import { announceAnalysisText, soundFX, stopSpeech } from './utils/sound';
 import {
