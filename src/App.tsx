@@ -1320,6 +1320,10 @@ export default function App() {
     };
   })();
 
+  useEffect(() => {
+    window.__CAISSA_APP_MOUNTED__ = true;
+  }, []);
+
   return (
     <div className={`min-h-screen flex flex-col transition-colors ${bgClasses[prefs.bgTheme]}`}>
       {showStartupSplash && (

@@ -9,12 +9,29 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
   isDark = false,
   onComplete,
 }) => {
+  const [hasNativeSplash] = useState<boolean>(() =>
+    typeof document !== 'undefined' && Boolean(document.getElementById('caissa-startup-splash'))
+  );
   const [progress, setProgress] = useState(0);
   const [fadingOut, setFadingOut] = useState(false);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
 
   useEffect(() => {
+    if (hasNativeSplash) {
+      if (window.__CAISSA_SPLASH_DONE__ || !document.getElementById('caissa-startup-splash')) {
+        onCompleteRef.current();
+        return;
+      }
+      const checkTimer = window.setInterval(() => {
+        if (window.__CAISSA_SPLASH_DONE__ || !document.getElementById('caissa-startup-splash')) {
+          window.clearInterval(checkTimer);
+          onCompleteRef.current();
+        }
+      }, 100);
+      return () => window.clearInterval(checkTimer);
+    }
+
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia &&
@@ -74,7 +91,11 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
       if (holdTimer !== undefined) window.clearTimeout(holdTimer);
       if (doneTimer !== undefined) window.clearTimeout(doneTimer);
     };
-  }, []);
+  }, [hasNativeSplash]);
+
+  if (hasNativeSplash) {
+    return null;
+  }
 
   const roundedPercent = Math.round(progress);
   const barFillWidth = Math.max(0, Math.min(320, (progress / 100) * 320));

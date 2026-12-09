@@ -3,6 +3,15 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
+declare global {
+  interface Window {
+    __CAISSA_APP_MOUNTED__?: boolean;
+    __CAISSA_APP_ERROR__?: boolean;
+    __CAISSA_SPLASH_DONE__?: boolean;
+    __caissaDismissSplash?: () => void;
+  }
+}
+
 interface BoundaryState {
   error: Error | null;
 }
@@ -11,10 +20,18 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, BoundaryState>
   state: BoundaryState = { error: null };
 
   static getDerivedStateFromError(error: Error): BoundaryState {
+    if (typeof window !== 'undefined') {
+      window.__CAISSA_APP_ERROR__ = true;
+      window.__caissaDismissSplash?.();
+    }
     return { error };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (typeof window !== 'undefined') {
+      window.__CAISSA_APP_ERROR__ = true;
+      window.__caissaDismissSplash?.();
+    }
     console.error('Caissa render error:', error, info);
   }
 
