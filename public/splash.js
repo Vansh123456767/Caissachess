@@ -60,6 +60,17 @@
           // ignore storage errors
         }
       });
+      if (navigator.serviceWorker.getRegistrations) {
+        navigator.serviceWorker.getRegistrations().then(function (regs) {
+          for (var i = 0; i < regs.length; i++) {
+            try {
+              regs[i].update();
+            } catch (err) {
+              // ignore update errors
+            }
+          }
+        });
+      }
     }
   } catch (e) {
     // Ignore unsupported SW environments

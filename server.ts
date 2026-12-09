@@ -4405,6 +4405,30 @@ async function startServer() {
   });
 
   if (!isProd) {
+    app.get('/sw.js', (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.send(
+        [
+          "self.addEventListener('install', () => self.skipWaiting());",
+          "self.addEventListener('activate', (event) => {",
+          "  event.waitUntil((async () => {",
+          "    const keys = await caches.keys();",
+          "    await Promise.all(keys.map((k) => caches.delete(k)));",
+          "    await self.registration.unregister();",
+          "    const clients = await self.clients.matchAll({ type: 'window' });",
+          "    clients.forEach((client) => client.navigate(client.url));",
+          "  })());",
+          "});",
+        ].join('\n')
+      );
+    });
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (req.path === '/' || req.path === '/index.html' || req.path === '/splash.js') {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+      next();
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
