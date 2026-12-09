@@ -278,9 +278,18 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
         {/* Audio & Gameplay Input Behavior */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-stone-100 dark:border-zinc-800">
           <div>
-            <label className="block text-xs font-semibold text-stone-700 dark:text-zinc-300 mb-1.5">
-              Sound Theme
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-semibold text-stone-700 dark:text-zinc-300">
+                Sound Theme
+              </label>
+              <button
+                type="button"
+                onClick={() => soundFX.capture()}
+                className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+              >
+                Test Capture
+              </button>
+            </div>
             <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
               {([
                 ['standard', 'Standard'],

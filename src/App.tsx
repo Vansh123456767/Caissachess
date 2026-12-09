@@ -471,6 +471,37 @@ export default function App() {
     loadGuestReceipts()
   );
 
+  // Admin session token held strictly in React state (never localStorage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminStatus, setAdminStatus] = useState<{ isAdmin: boolean }>({
+    isAdmin: false,
+  });
+
+  useEffect(() => {
+    if (!plansModalOpen) return;
+    let cancelled = false;
+    const headers: Record<string, string> = {};
+    if (adminToken) {
+      headers['X-Admin-Token'] = adminToken;
+    }
+    fetch('/api/admin/status', { headers })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const nextIsAdmin = Boolean(data.isAdmin);
+        if (!nextIsAdmin && adminToken) {
+          setAdminToken(null);
+        }
+        setAdminStatus({ isAdmin: nextIsAdmin });
+      })
+      .catch(() => {
+        // Ignore transient status fetch failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [plansModalOpen, adminToken]);
+
   useEffect(() => {
     if (!authUser) {
       try {
@@ -574,6 +605,17 @@ export default function App() {
     const token = authToken;
     setAuthToken(null);
     setAuthUser(null);
+    if (adminToken) {
+      const aToken = adminToken;
+      setAdminToken(null);
+      setAdminStatus((prev) => ({ ...prev, isAdmin: false }));
+      fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { 'X-Admin-Token': aToken },
+      }).catch(() => {
+        // Ignore network errors
+      });
+    }
     setDailyStreak(0);
     setStreakPulseActive(false);
     setCelebratedMilestone(null);
@@ -620,6 +662,87 @@ export default function App() {
     setPlanTier('free');
     setDailyUsage((prev) => normalizeQuotaUsage(prev));
     return { ok: true };
+  };
+
+  const handleUnlockAdmin = async (
+    password: string,
+    targetPlan: PlanTier
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const resp = await fetch('/api/admin/unlock', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ password, plan: targetPlan }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.adminToken) {
+        return { ok: false, error: data?.error || 'Incorrect admin password.' };
+      }
+      setAdminToken(data.adminToken);
+      setAdminStatus({ isAdmin: true });
+      if (data.plan === 'free' || data.plan === 'pro' || data.plan === 'max') {
+        setPlanTier(data.plan);
+      }
+      if (data.quota) setDailyUsage(normalizeQuotaUsage(data.quota));
+      if (data.user) setAuthUser(data.user);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Unable to reach server.' };
+    }
+  };
+
+  const handleAdminSwitchPlan = async (
+    targetPlan: PlanTier
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!adminToken) {
+      return { ok: false, error: 'Enter the admin password first.' };
+    }
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Admin-Token': adminToken,
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const resp = await fetch('/api/admin/plan', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ plan: targetPlan }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        if (resp.status === 401) {
+          setAdminToken(null);
+          setAdminStatus((prev) => ({ ...prev, isAdmin: false }));
+        }
+        return { ok: false, error: data?.error || 'Could not switch plan.' };
+      }
+      if (data.plan === 'free' || data.plan === 'pro' || data.plan === 'max') {
+        setPlanTier(data.plan);
+      }
+      if (data.quota) setDailyUsage(normalizeQuotaUsage(data.quota));
+      if (data.user) setAuthUser(data.user);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Unable to reach server.' };
+    }
+  };
+
+  const handleLockAdmin = async (): Promise<void> => {
+    const token = adminToken;
+    setAdminToken(null);
+    setAdminStatus((prev) => ({ ...prev, isAdmin: false }));
+    if (token) {
+      try {
+        await fetch('/api/admin/logout', {
+          method: 'POST',
+          headers: { 'X-Admin-Token': token },
+        });
+      } catch {
+        // ignore network errors on admin lock
+      }
+    }
   };
 
   const buildLocalSandboxOrder = (plan: Exclude<PlanTier, 'free'>): PaymentOrderInfo => {
@@ -1734,6 +1857,10 @@ export default function App() {
         onCreatePaymentOrder={handleCreatePaymentOrder}
         onVerifyPayment={handleVerifyPayment}
         onOpenAuth={openAuthModal}
+        adminStatus={adminStatus}
+        onUnlockAdmin={handleUnlockAdmin}
+        onAdminSwitchPlan={handleAdminSwitchPlan}
+        onLockAdmin={handleLockAdmin}
       />
 
       {/* Global '?' Keyboard Shortcuts Modal */}

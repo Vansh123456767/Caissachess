@@ -1,0 +1,413 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeftRight,
+  Flag,
+  Handshake,
+  Minimize2,
+  RotateCcw,
+  Swords,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import { BoardState, Move, PieceColor, PieceSetId } from '../types/chess';
+import { MaterialStrip } from './MaterialStrip';
+
+export interface FullscreenPlayerCardInfo {
+  side: PieceColor;
+  name: string;
+  timeDisplay: string;
+  isActiveTurn: boolean;
+  isOnline: boolean;
+  connectionLabel?: string;
+  roleLabel?: string;
+}
+
+interface FullscreenGameOverlayProps {
+  open: boolean;
+  onClose: () => void;
+  startedByName: string;
+  variantLabel: string;
+  timeControlLabel: string;
+  gameActive: boolean;
+  isFinished: boolean;
+  resultSummary?: string | null;
+  topPlayer: FullscreenPlayerCardInfo;
+  bottomPlayer: FullscreenPlayerCardInfo;
+  displayedState: BoardState;
+  pieceSet?: PieceSetId;
+  moves: Move[];
+  canResign: boolean;
+  onResign: () => void;
+  canAbort?: boolean;
+  onAbort?: () => void;
+  canOfferDraw: boolean;
+  drawOfferSent?: boolean;
+  incomingDrawOffer?: boolean;
+  onOfferDraw: () => void;
+  onAcceptDraw?: () => void;
+  canTakeback: boolean;
+  takebackOfferSent?: boolean;
+  incomingTakebackOffer?: boolean;
+  onTakeback: () => void;
+  onAcceptTakeback?: () => void;
+  onFlipBoard: () => void;
+  onStartOrRematch?: () => void;
+  startOrRematchLabel?: string;
+  renderBoard: (boardPxSize: number) => React.ReactNode;
+  belowBoardNotice?: React.ReactNode;
+}
+
+export const FullscreenGameOverlay: React.FC<FullscreenGameOverlayProps> = ({
+  open,
+  onClose,
+  startedByName,
+  variantLabel,
+  timeControlLabel,
+  gameActive,
+  isFinished,
+  resultSummary,
+  topPlayer,
+  bottomPlayer,
+  displayedState,
+  pieceSet,
+  moves,
+  canResign,
+  onResign,
+  canAbort = false,
+  onAbort,
+  canOfferDraw,
+  drawOfferSent = false,
+  incomingDrawOffer = false,
+  onOfferDraw,
+  onAcceptDraw,
+  canTakeback,
+  takebackOfferSent = false,
+  incomingTakebackOffer = false,
+  onTakeback,
+  onAcceptTakeback,
+  onFlipBoard,
+  onStartOrRematch,
+  startOrRematchLabel = 'New Game',
+  renderBoard,
+  belowBoardNotice,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const enteredNativeFsRef = useRef(false);
+  const [boardPx, setBoardPx] = useState<number>(560);
+
+  // Measure viewport so the center board maximizes cleanly without overflow
+  useEffect(() => {
+    if (!open) return;
+    const computeSize = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      if (vw >= 1024) {
+        const byHeight = vh - 56;
+        const byWidth = Math.floor(vw * 0.46);
+        setBoardPx(Math.max(320, Math.min(740, byHeight, byWidth)));
+      } else {
+        const byWidth = vw - 32;
+        const byHeight = Math.floor(vh * 0.56);
+        setBoardPx(Math.max(260, Math.min(540, byWidth, byHeight)));
+      }
+    };
+    computeSize();
+    window.addEventListener('resize', computeSize);
+    return () => window.removeEventListener('resize', computeSize);
+  }, [open]);
+
+  // Attempt native browser fullscreen when opened, and sync Escape / fullscreenchange
+  useEffect(() => {
+    if (!open) {
+      enteredNativeFsRef.current = false;
+      return;
+    }
+    const el = containerRef.current;
+    if (el && typeof el.requestFullscreen === 'function' && !document.fullscreenElement) {
+      el.requestFullscreen()
+        .then(() => {
+          enteredNativeFsRef.current = true;
+        })
+        .catch(() => {
+          // Fallback viewport overlay stays active even if iframe blocks Fullscreen API
+          enteredNativeFsRef.current = false;
+        });
+    }
+    const handleFsChange = () => {
+      if (enteredNativeFsRef.current && !document.fullscreenElement) {
+        enteredNativeFsRef.current = false;
+        onCloseRef.current();
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseRef.current();
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      window.removeEventListener('keydown', handleKeyDown);
+      if (document.fullscreenElement) {
+        enteredNativeFsRef.current = false;
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  const renderPlayerPanel = (player: FullscreenPlayerCardInfo, fallbackRole: string) => {
+    const roleText = player.roleLabel ?? fallbackRole;
+    return (
+      <div
+        className={`rounded-xl border p-4 space-y-2.5 transition-colors ${
+          player.isActiveTurn
+            ? 'bg-white dark:bg-zinc-900 border-emerald-600 shadow-sm'
+            : 'bg-white dark:bg-zinc-900 border-stone-200 dark:border-zinc-800'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-3.5 h-3.5 rounded-sm border shrink-0 ${
+                  player.side === 'w'
+                    ? 'bg-stone-100 border-stone-400'
+                    : 'bg-zinc-800 border-zinc-600'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="text-base font-bold text-stone-900 dark:text-zinc-100 truncate">
+                {player.name}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-500 dark:text-zinc-400">
+              <span className="font-semibold text-stone-700 dark:text-zinc-300">
+                {player.side === 'w' ? 'White' : 'Black'}
+              </span>
+              {roleText && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{roleText}</span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span
+                className={`inline-flex items-center gap-1 font-medium ${
+                  player.isOnline
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-stone-500 dark:text-zinc-400'
+                }`}
+              >
+                {player.isOnline ? (
+                  <Wifi className="w-3 h-3 shrink-0" />
+                ) : (
+                  <WifiOff className="w-3 h-3 shrink-0" />
+                )}
+                {player.connectionLabel || (player.isOnline ? 'Online' : 'Offline')}
+              </span>
+            </div>
+          </div>
+
+          <div
+            className={`font-mono tabular-nums text-2xl font-bold px-3 py-1.5 rounded-lg shrink-0 ${
+              player.isActiveTurn
+                ? 'bg-emerald-600 text-white'
+                : 'bg-stone-100 dark:bg-zinc-800 text-stone-900 dark:text-zinc-100'
+            }`}
+          >
+            {player.timeDisplay}
+          </div>
+        </div>
+
+        <MaterialStrip state={displayedState} side={player.side} pieceSet={pieceSet} />
+      </div>
+    );
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      role="dialog"
+      aria-label="Full screen chess board"
+      className="fixed inset-0 z-50 bg-stone-100 dark:bg-zinc-950 text-stone-900 dark:text-zinc-100 overflow-y-auto lg:overflow-hidden"
+    >
+      <div className="min-h-screen lg:h-screen w-full px-4 py-4 lg:px-6 lg:py-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        {/* TOP-LEFT SIDE: Player who started the game + Resign, Draw Offer, Takeback Offer */}
+        <aside className="lg:col-span-3 flex flex-col justify-start gap-4">
+          <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
+                  Started by
+                </div>
+                <div className="text-base font-bold text-stone-900 dark:text-zinc-100 truncate">
+                  {startedByName}
+                </div>
+                <div className="text-xs text-stone-500 dark:text-zinc-400 font-mono tabular-nums">
+                  {variantLabel} · {timeControlLabel}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={onFlipBoard}
+                  title="Flip Board"
+                  className="p-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  title="Exit Full Screen (Esc)"
+                  className="px-2.5 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-semibold text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  Exit
+                </button>
+              </div>
+            </div>
+
+            {/* Incoming Offer Prompts */}
+            {incomingDrawOffer && onAcceptDraw && (
+              <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-amber-900 dark:text-amber-200">
+                  Opponent offered a draw
+                </span>
+                <button
+                  type="button"
+                  onClick={onAcceptDraw}
+                  className="px-2.5 py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  Accept Draw
+                </button>
+              </div>
+            )}
+
+            {incomingTakebackOffer && onAcceptTakeback && (
+              <div className="p-3 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-300 dark:border-sky-800 flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-sky-900 dark:text-sky-200">
+                  Opponent requested takeback
+                </span>
+                <button
+                  type="button"
+                  onClick={onAcceptTakeback}
+                  className="px-2.5 py-1.5 rounded-md bg-sky-600 hover:bg-sky-700 text-white font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  Allow Takeback
+                </button>
+              </div>
+            )}
+
+            {/* Primary Match Actions: Resign, Draw Offer, Takeback Offer */}
+            <div className="space-y-2 pt-1 border-t border-stone-100 dark:border-zinc-800">
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  disabled={!canResign}
+                  onClick={onResign}
+                  className="w-full py-2.5 px-3 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/60 disabled:opacity-40 text-red-700 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                >
+                  <Flag className="w-4 h-4 shrink-0" />
+                  Resign
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canOfferDraw || drawOfferSent}
+                  onClick={onOfferDraw}
+                  className="w-full py-2.5 px-3 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-stone-50 dark:hover:bg-zinc-800 disabled:opacity-40 text-stone-800 dark:text-zinc-200 text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                >
+                  <Handshake className="w-4 h-4 shrink-0" />
+                  {drawOfferSent ? 'Draw Offer Sent' : 'Draw Offer'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canTakeback || takebackOfferSent}
+                  onClick={onTakeback}
+                  className="w-full py-2.5 px-3 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-stone-50 dark:hover:bg-zinc-800 disabled:opacity-40 text-stone-800 dark:text-zinc-200 text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4 shrink-0" />
+                  {takebackOfferSent ? 'Takeback Sent' : 'Takeback Offer'}
+                </button>
+
+                {canAbort && onAbort && (
+                  <button
+                    type="button"
+                    onClick={onAbort}
+                    className="w-full py-2 px-3 rounded-lg border border-stone-300 dark:border-zinc-700 text-xs font-semibold text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
+                  >
+                    Abort Game
+                  </button>
+                )}
+              </div>
+
+              {(isFinished || !gameActive) && onStartOrRematch && (
+                <div className="pt-2 space-y-2 border-t border-stone-100 dark:border-zinc-800">
+                  {resultSummary && (
+                    <div className="text-xs font-semibold text-stone-700 dark:text-zinc-300">
+                      {resultSummary}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onStartOrRematch}
+                    className="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                  >
+                    <Swords className="w-4 h-4" />
+                    {startOrRematchLabel}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </aside>
+
+        {/* CENTER: Full-Screen Chess Board */}
+        <main className="lg:col-span-6 flex flex-col items-center justify-center gap-2 min-h-0">
+          {renderBoard(boardPx)}
+          {belowBoardNotice}
+        </main>
+
+        {/* RIGHT SIDE: Player Name, Time, White/Black, Online or Offline */}
+        <aside className="lg:col-span-3 flex flex-col justify-center gap-3 min-h-0">
+          {renderPlayerPanel(topPlayer, 'Top Seat')}
+          {renderPlayerPanel(bottomPlayer, 'Bottom Seat')}
+
+          {moves.length > 0 && (
+            <div className="hidden lg:block bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-3 space-y-2 max-h-52 overflow-y-auto thin-scroll">
+              <div className="text-xs font-semibold text-stone-500 dark:text-zinc-400">
+                Moves ({moves.length} plies)
+              </div>
+              <div className="grid grid-cols-12 gap-y-0.5 font-mono tabular-nums text-xs">
+                {Array.from({ length: Math.ceil(moves.length / 2) }).map((_, rowIdx) => {
+                  const wIdx = rowIdx * 2;
+                  const bIdx = wIdx + 1;
+                  return (
+                    <React.Fragment key={rowIdx}>
+                      <div className="col-span-2 text-stone-400 dark:text-zinc-500 py-0.5">
+                        {rowIdx + 1}.
+                      </div>
+                      <div className="col-span-5 text-stone-800 dark:text-zinc-200 py-0.5 truncate">
+                        {moves[wIdx]?.san}
+                      </div>
+                      <div className="col-span-5 text-stone-800 dark:text-zinc-200 py-0.5 truncate">
+                        {moves[bIdx]?.san || ''}
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+};

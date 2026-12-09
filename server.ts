@@ -385,6 +385,11 @@ function getDb(): DatabaseSync {
       move_count INTEGER NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS admin_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      password_hash TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
   sqliteDb = db;
   return db;
@@ -1020,6 +1025,80 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   next();
 }
 
+interface AdminTokenPayload {
+  typ: 'admin';
+  jti: string;
+  iat: number;
+  exp: number;
+}
+
+function signAdminToken(): string {
+  const now = Math.floor(Date.now() / 1000);
+  const payload: AdminTokenPayload = {
+    typ: 'admin',
+    jti: crypto.randomUUID(),
+    iat: now,
+    exp: now + 8 * 60 * 60,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`admin:${payloadB64}`)
+    .digest('base64url');
+  return `${payloadB64}.${sigB64}`;
+}
+
+function verifyAdminToken(token: string): { jti: string; exp: number } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`admin:${payloadB64}`)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sigB64, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
+
+  try {
+    const payload = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf8')
+    ) as AdminTokenPayload;
+    const now = Math.floor(Date.now() / 1000);
+    if (payload.typ !== 'admin' || !payload.jti || payload.exp <= now) return null;
+    if (revokedTokenIds.has(payload.jti)) return null;
+    return { jti: payload.jti, exp: payload.exp };
+  } catch {
+    return null;
+  }
+}
+
+function extractAdminToken(req: Request): string | null {
+  const header = req.headers['x-admin-token'];
+  if (typeof header === 'string' && header.trim().length > 0) {
+    return header.trim();
+  }
+  return null;
+}
+
+const DEFAULT_ADMIN_PASSWORD_HASH =
+  '9bf69127a9a556d1bdcad381344d4f3d:dfcb8f6242ee81d3629e42dcf1e9a0d806b6d3feb22cf553c0836c619c2a2b1e43ac4338237a7927bfb4f8000b411cb052327a7f14da1cbdb0b74ec2e4966a3c';
+
+function verifyAdminPassword(candidate: string): boolean {
+  if (!candidate || candidate.length > 256) return false;
+  const envPwd = (process.env.ADMIN_ACCESS_PASSWORD || '').trim();
+  if (envPwd.length > 0) {
+    const candDigest = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+    const envDigest = crypto.createHash('sha256').update(envPwd, 'utf8').digest();
+    return crypto.timingSafeEqual(candDigest, envDigest);
+  }
+  return verifyPassword(candidate, DEFAULT_ADMIN_PASSWORD_HASH);
+}
+
 function checkAuthRateLimit(req: Request, res: Response): boolean {
   const ip = req.ip || 'local';
   const now = Date.now();
@@ -1355,6 +1434,116 @@ async function startServer() {
       limits: getPlanLimits('free'),
       user: toPublicUser(user),
     });
+  });
+
+  // ==================== ADMIN ACCESS ROUTES (PASSWORD-ONLY) ====================
+  function resolveOptionalSignedInUser(req: Request): StoredUser | null {
+    const token = extractBearer(req);
+    if (!token) return null;
+    const verified = verifyToken(token);
+    return verified ? verified.user : null;
+  }
+
+  function applyAdminPlanSelection(
+    user: StoredUser | null,
+    targetPlan: PlanTier | null
+  ): {
+    plan: PlanTier;
+    quota: DailyQuotaUsage;
+    limits: ReturnType<typeof getPlanLimits>;
+    user?: ReturnType<typeof toPublicUser>;
+  } {
+    if (user) {
+      if (targetPlan) {
+        user.plan = targetPlan;
+        user.quota = normalizeQuotaUsage(user.quota);
+        saveStore(store);
+      }
+      const resolved = resolveUserPlan(user);
+      return {
+        plan: resolved.plan,
+        quota: resolved.quota,
+        limits: getPlanLimits(resolved.plan),
+        user: toPublicUser(user),
+      };
+    }
+    const effectivePlan: PlanTier = targetPlan || 'free';
+    const quota = normalizeQuotaUsage(undefined);
+    return {
+      plan: effectivePlan,
+      quota,
+      limits: getPlanLimits(effectivePlan),
+    };
+  }
+
+  app.get('/api/admin/status', (req: Request, res: Response) => {
+    const adminToken = extractAdminToken(req);
+    const verified = adminToken ? verifyAdminToken(adminToken) : null;
+    res.json({
+      configured: true,
+      isAdmin: Boolean(verified),
+    });
+  });
+
+  app.post('/api/admin/unlock', (req: Request, res: Response) => {
+    if (!checkAuthRateLimit(req, res)) return;
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!rawPassword) {
+      res.status(400).json({ error: 'Admin password is required.' });
+      return;
+    }
+
+    if (!verifyAdminPassword(rawPassword)) {
+      res.status(401).json({ error: 'Incorrect admin password.' });
+      return;
+    }
+
+    const rawPlan: unknown = req.body?.plan;
+    const targetPlan: PlanTier | null =
+      rawPlan === 'free' || rawPlan === 'pro' || rawPlan === 'max' ? rawPlan : null;
+
+    const user = resolveOptionalSignedInUser(req);
+    const applied = applyAdminPlanSelection(user, targetPlan);
+    const adminToken = signAdminToken();
+
+    res.json({
+      ok: true,
+      adminToken,
+      ...applied,
+    });
+  });
+
+  app.post('/api/admin/plan', (req: Request, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'admin-plan', 60)) return;
+    const adminToken = extractAdminToken(req);
+    if (!adminToken || !verifyAdminToken(adminToken)) {
+      res.status(401).json({ error: 'Admin session expired or missing. Enter admin password again.' });
+      return;
+    }
+
+    const rawPlan: unknown = req.body?.plan;
+    if (rawPlan !== 'free' && rawPlan !== 'pro' && rawPlan !== 'max') {
+      res.status(400).json({ error: 'Invalid plan tier. Choose free, pro, or max.' });
+      return;
+    }
+
+    const user = resolveOptionalSignedInUser(req);
+    const applied = applyAdminPlanSelection(user, rawPlan);
+    res.json({
+      ok: true,
+      ...applied,
+    });
+  });
+
+  app.post('/api/admin/logout', (req: Request, res: Response) => {
+    const adminToken = extractAdminToken(req);
+    const verified = adminToken ? verifyAdminToken(adminToken) : null;
+    if (verified) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      pruneRevokedTokens(nowSec);
+      revokedTokenIds.set(verified.jti, verified.exp);
+    }
+    res.json({ ok: true });
   });
 
   // ==================== PAYMENTS & CHECKOUT ROUTES ====================

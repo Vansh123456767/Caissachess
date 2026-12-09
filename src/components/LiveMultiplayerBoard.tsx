@@ -19,6 +19,7 @@ import {
 } from '../engine/chessEngine';
 import { detectOpeningFromMoves } from '../catalog/openings';
 import { ChessBoard, QueuedPremove } from './ChessBoard';
+import { FullscreenGameOverlay, FullscreenPlayerCardInfo } from './FullscreenGameOverlay';
 import { MaterialStrip } from './MaterialStrip';
 import { soundFX } from '../utils/sound';
 import {
@@ -26,6 +27,7 @@ import {
   Check,
   Coins,
   Copy,
+  Expand,
   Eye,
   Flag,
   Handshake,
@@ -160,6 +162,14 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
   const [spectatorPick, setSpectatorPick] = useState<'w' | 'b' | 'draw' | null>(null);
   const [predictionSettledKey, setPredictionSettledKey] = useState<string>('');
   const [graceTickMs, setGraceTickMs] = useState<number>(() => Date.now());
+  const [fullScreenGame, setFullScreenGame] = useState<boolean>(false);
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [browserOnline, setBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [startedPlayerName, setStartedPlayerName] = useState<string>(
+    () => authUser?.username || 'Anonymous'
+  );
   const premovesEnabled = prefs.premoveEnabled !== false;
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -199,7 +209,10 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/arena`);
     wsRef.current = ws;
 
-    ws.addEventListener('open', () => onReady(ws));
+    ws.addEventListener('open', () => {
+      setWsConnected(true);
+      onReady(ws);
+    });
     ws.addEventListener('message', (ev) => {
       try {
         const msg = JSON.parse(ev.data) as {
@@ -259,10 +272,22 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
     });
     ws.addEventListener('close', () => {
       if (wsRef.current === ws) wsRef.current = null;
+      setWsConnected(false);
       setQueueWaiting(false);
       setQueueBandInfo(null);
     });
   };
+
+  useEffect(() => {
+    const goOnline = () => setBrowserOnline(true);
+    const goOffline = () => setBrowserOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -509,6 +534,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
 
   const handleJoinQueue = () => {
     setErrorMsg(null);
+    setStartedPlayerName(authUser?.username || 'Anonymous');
     ensureSocket((ws) => {
       ws.send(
         JSON.stringify({
@@ -532,6 +558,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
 
   const handleCreateChallenge = () => {
     setErrorMsg(null);
+    setStartedPlayerName(authUser?.username || 'Anonymous');
     const chosenOdds = ODDS_FENS.find((o) => o.id === oddsId);
     ensureSocket((ws) => {
       ws.send(
@@ -550,6 +577,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
     e.preventDefault();
     const cleaned = joinCode.trim();
     if (!cleaned) return;
+    setStartedPlayerName(authUser?.username || 'Anonymous');
     ensureSocket((ws) => {
       ws.send(
         JSON.stringify({
@@ -641,6 +669,46 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
     );
   };
 
+  const liveVariantLabel =
+    VARIANTS.find((v) => v.id === (room?.variant || variant))?.name || 'Standard Chess';
+
+  const buildLivePlayerInfo = (side: PieceColor): FullscreenPlayerCardInfo => {
+    const rawName = room
+      ? side === 'w'
+        ? room.whiteName
+        : room.blackName
+      : side === bottomSide
+      ? authUser?.username || 'Anonymous'
+      : 'Waiting for Opponent';
+    const isWaitingSeat = !room
+      ? side !== bottomSide
+      : rawName.toLowerCase().includes('waiting');
+    const disconnected = Boolean(room?.disconnectDeadlines?.[side]);
+    const isOnline = isWaitingSeat
+      ? false
+      : room
+      ? browserOnline && wsConnected && !disconnected
+      : browserOnline;
+    const connectionLabel = isWaitingSeat
+      ? 'Offline (Waiting)'
+      : disconnected
+      ? 'Offline (Disconnected)'
+      : isOnline
+      ? 'Online'
+      : 'Offline';
+    const roleLabel =
+      myColor === side ? 'You' : myColor === 'spectator' ? 'Player' : 'Opponent';
+    return {
+      side,
+      name: rawName,
+      timeDisplay: formatMs(side === 'w' ? localClocks.w : localClocks.b, tenthsPolicy),
+      isActiveTurn: Boolean(room && room.status === 'active' && room.turn === side),
+      isOnline,
+      connectionLabel,
+      roleLabel,
+    };
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
       {/* Board Column */}
@@ -665,47 +733,140 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
             </div>
             <MaterialStrip state={boardState} side={topSide} pieceSet={prefs.pieceSet} />
           </div>
-          <span
-            className={`font-mono tabular-nums text-base font-semibold px-2.5 py-1 rounded ${
-              room && room.status === 'active' && room.turn === topSide
-                ? 'bg-emerald-600 text-white'
-                : 'bg-stone-100 dark:bg-zinc-800 text-stone-800 dark:text-zinc-200'
-            }`}
-          >
-            {formatMs(topSide === 'w' ? localClocks.w : localClocks.b, tenthsPolicy)}
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={`font-mono tabular-nums text-base font-semibold px-2.5 py-1 rounded ${
+                room && room.status === 'active' && room.turn === topSide
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-stone-100 dark:bg-zinc-800 text-stone-800 dark:text-zinc-200'
+              }`}
+            >
+              {formatMs(topSide === 'w' ? localClocks.w : localClocks.b, tenthsPolicy)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setFullScreenGame(true)}
+              title="Full Screen Game"
+              className="p-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-600 dark:text-zinc-300 cursor-pointer"
+            >
+              <Expand className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        <ChessBoard
-          state={boardState}
-          onMove={handleMove}
-          flipped={flipped}
-          interactive={
-            Boolean(room) &&
-            room?.status === 'active' &&
-            (myColor === 'w' || myColor === 'b') &&
-            (room?.turn === myColor || premovesEnabled)
+        {!fullScreenGame && (
+          <ChessBoard
+            state={boardState}
+            onMove={handleMove}
+            flipped={flipped}
+            interactive={
+              Boolean(room) &&
+              room?.status === 'active' &&
+              (myColor === 'w' || myColor === 'b') &&
+              (room?.turn === myColor || premovesEnabled)
+            }
+            allowedColor={myColor === 'w' || myColor === 'b' ? myColor : 'both'}
+            boardTheme={prefs.boardTheme}
+            pieceSet={prefs.pieceSet}
+            boardBorder={prefs.boardBorder}
+            showCoordinates={prefs.showCoordinates}
+            highlightLegal={prefs.highlightLegalMoves}
+            showLastMove={prefs.showLastMove !== false}
+            pieceScale={prefs.pieceScale || 'normal'}
+            boardFx={prefs.boardFx !== false}
+            keyboardCursorEnabled={prefs.keyboardCursor}
+            autoQueen={prefs.autoQueen}
+            confirmMove={prefs.confirmMove}
+            moveMethod={prefs.moveMethod}
+            blindfoldMode={prefs.blindfoldMode}
+            board3d={prefs.board3d}
+            castlingStyle={prefs.castlingStyle}
+            screenReaderMode={prefs.screenReaderMode}
+            premoveQueue={premovesEnabled ? premoveQueue : []}
+            onPremoveQueueChange={premovesEnabled ? setPremoveQueue : undefined}
+            lastMove={lastMove}
+          />
+        )}
+
+        <FullscreenGameOverlay
+          open={fullScreenGame}
+          onClose={() => setFullScreenGame(false)}
+          startedByName={startedPlayerName}
+          variantLabel={liveVariantLabel}
+          timeControlLabel={room?.timeControl || timeControl}
+          gameActive={Boolean(room && room.status === 'active')}
+          isFinished={Boolean(room && room.status === 'finished')}
+          resultSummary={
+            room && room.status === 'finished'
+              ? room.winner === 'draw'
+                ? `Game Drawn · ${room.resultReason || ''}`
+                : `${room.winner === 'w' ? room.whiteName : room.blackName} Wins · ${room.resultReason || ''}`
+              : null
           }
-          allowedColor={myColor === 'w' || myColor === 'b' ? myColor : 'both'}
-          boardTheme={prefs.boardTheme}
+          topPlayer={buildLivePlayerInfo(topSide)}
+          bottomPlayer={buildLivePlayerInfo(bottomSide)}
+          displayedState={boardState}
           pieceSet={prefs.pieceSet}
-          boardBorder={prefs.boardBorder}
-          showCoordinates={prefs.showCoordinates}
-          highlightLegal={prefs.highlightLegalMoves}
-          showLastMove={prefs.showLastMove !== false}
-          pieceScale={prefs.pieceScale || 'normal'}
-          boardFx={prefs.boardFx !== false}
-          keyboardCursorEnabled={prefs.keyboardCursor}
-          autoQueen={prefs.autoQueen}
-          confirmMove={prefs.confirmMove}
-          moveMethod={prefs.moveMethod}
-          blindfoldMode={prefs.blindfoldMode}
-          board3d={prefs.board3d}
-          castlingStyle={prefs.castlingStyle}
-          screenReaderMode={prefs.screenReaderMode}
-          premoveQueue={premovesEnabled ? premoveQueue : []}
-          onPremoveQueueChange={premovesEnabled ? setPremoveQueue : undefined}
-          lastMove={lastMove}
+          moves={room?.moves || []}
+          canResign={Boolean(room && room.status === 'active' && (myColor === 'w' || myColor === 'b'))}
+          onResign={() => sendRoomAction('room:resign')}
+          canAbort={Boolean(room && room.status === 'active' && room.moves.length < 2 && (myColor === 'w' || myColor === 'b'))}
+          onAbort={() => sendRoomAction('room:abort')}
+          canOfferDraw={Boolean(room && room.status === 'active' && (myColor === 'w' || myColor === 'b'))}
+          drawOfferSent={Boolean(room && (myColor === 'w' || myColor === 'b') && room.drawOfferBy === myColor)}
+          incomingDrawOffer={Boolean(room && room.status === 'active' && (myColor === 'w' || myColor === 'b') && room.drawOfferBy && room.drawOfferBy !== myColor)}
+          onOfferDraw={() => sendRoomAction('room:draw_offer')}
+          onAcceptDraw={() => sendRoomAction('room:draw_accept')}
+          canTakeback={Boolean(room && room.status === 'active' && room.moves.length > 0 && (myColor === 'w' || myColor === 'b'))}
+          takebackOfferSent={Boolean(room && (myColor === 'w' || myColor === 'b') && room.takebackOfferBy === myColor)}
+          incomingTakebackOffer={Boolean(room && room.status === 'active' && (myColor === 'w' || myColor === 'b') && room.takebackOfferBy && room.takebackOfferBy !== myColor)}
+          onTakeback={() => sendRoomAction('room:takeback_request')}
+          onAcceptTakeback={() => sendRoomAction('room:takeback_accept')}
+          onFlipBoard={() => setFlipped((f) => !f)}
+          onStartOrRematch={
+            room?.status === 'finished' && (myColor === 'w' || myColor === 'b')
+              ? () => sendRoomAction('room:rematch')
+              : undefined
+          }
+          startOrRematchLabel={
+            room && (myColor === 'w' || myColor === 'b') && room.rematchVotes[myColor]
+              ? 'Waiting Rematch...'
+              : 'Rematch (Bo3)'
+          }
+          renderBoard={(px) => (
+            <ChessBoard
+              state={boardState}
+              onMove={handleMove}
+              flipped={flipped}
+              interactive={
+                Boolean(room) &&
+                room?.status === 'active' &&
+                (myColor === 'w' || myColor === 'b') &&
+                (room?.turn === myColor || premovesEnabled)
+              }
+              allowedColor={myColor === 'w' || myColor === 'b' ? myColor : 'both'}
+              boardTheme={prefs.boardTheme}
+              pieceSet={prefs.pieceSet}
+              boardBorder={prefs.boardBorder}
+              showCoordinates={prefs.showCoordinates}
+              highlightLegal={prefs.highlightLegalMoves}
+              showLastMove={prefs.showLastMove !== false}
+              pieceScale={prefs.pieceScale || 'normal'}
+              boardFx={prefs.boardFx !== false}
+              keyboardCursorEnabled={prefs.keyboardCursor}
+              autoQueen={prefs.autoQueen}
+              confirmMove={prefs.confirmMove}
+              moveMethod={prefs.moveMethod}
+              blindfoldMode={prefs.blindfoldMode}
+              board3d={prefs.board3d}
+              boardPxSize={px}
+              castlingStyle={prefs.castlingStyle}
+              screenReaderMode={prefs.screenReaderMode}
+              premoveQueue={premovesEnabled ? premoveQueue : []}
+              onPremoveQueueChange={premovesEnabled ? setPremoveQueue : undefined}
+              lastMove={lastMove}
+            />
+          )}
         />
 
         {premovesEnabled && premoveQueue.length > 0 && (
@@ -957,6 +1118,14 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
                 </span>
                 <button
                   type="button"
+                  onClick={() => setFullScreenGame(true)}
+                  className="p-1.5 rounded hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-600 dark:text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                  title="Full Screen Game"
+                >
+                  <Expand className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setFlipped((f) => !f)}
                   className="p-1.5 rounded hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-600 dark:text-zinc-400"
                   title="Flip Board"
@@ -969,6 +1138,8 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
                     clearSeatSession();
                     wsRef.current?.close();
                     wsRef.current = null;
+                    setWsConnected(false);
+                    setFullScreenGame(false);
                     setRoom(null);
                     setMyColor(null);
                   }}

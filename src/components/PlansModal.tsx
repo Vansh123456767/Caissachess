@@ -15,9 +15,13 @@ import {
   CheckCircle2,
   CreditCard,
   Crown,
+  Eye,
+  EyeOff,
   Infinity as InfinityIcon,
+  KeyRound,
   Layers,
   Lock,
+  LogOut,
   Receipt,
   ShieldCheck,
   Smartphone,
@@ -100,6 +104,13 @@ interface PlansModalProps {
     razorpaySignature?: string;
   }) => Promise<{ ok: boolean; receipt?: PaymentReceipt; error?: string }>;
   onOpenAuth: (mode?: 'login' | 'register') => void;
+  adminStatus: { isAdmin: boolean };
+  onUnlockAdmin: (
+    password: string,
+    targetPlan: PlanTier
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onAdminSwitchPlan: (plan: PlanTier) => Promise<{ ok: boolean; error?: string }>;
+  onLockAdmin: () => Promise<void>;
 }
 
 const ORDERED_PLANS: PlanTier[] = ['free', 'pro', 'max'];
@@ -164,8 +175,12 @@ export const PlansModal: React.FC<PlansModalProps> = ({
   onCreatePaymentOrder,
   onVerifyPayment,
   onOpenAuth,
+  adminStatus,
+  onUnlockAdmin,
+  onAdminSwitchPlan,
+  onLockAdmin,
 }) => {
-  const [step, setStep] = useState<'plans' | 'checkout' | 'receipt' | 'history'>('plans');
+  const [step, setStep] = useState<'plans' | 'checkout' | 'receipt' | 'history' | 'admin'>('plans');
   const [creatingOrderFor, setCreatingOrderFor] = useState<PlanTier | null>(null);
   const [pendingOrder, setPendingOrder] = useState<PaymentOrderInfo | null>(null);
   const [payMethod, setPayMethod] = useState<PaymentMethod>('upi');
@@ -178,6 +193,11 @@ export const PlansModal: React.FC<PlansModalProps> = ({
   const [gatewayMode, setGatewayMode] = useState<'live' | 'test' | 'sandbox'>('sandbox');
   const [webhookConfigured, setWebhookConfigured] = useState<boolean>(false);
 
+  const [adminPassword, setAdminPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [adminTargetPlan, setAdminTargetPlan] = useState<Exclude<PlanTier, 'free'>>('max');
+  const [adminSubmitting, setAdminSubmitting] = useState(false);
+
   useEffect(() => {
     if (open) {
       setStep('plans');
@@ -186,6 +206,9 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       setError(null);
       setOtpCode('');
       setVerifying(false);
+      setAdminPassword('');
+      setShowAdminPassword(false);
+      setAdminSubmitting(false);
       fetch('/api/payments/config')
         .then((r) => (r.ok ? r.json() : null))
         .then((cfg: { mode?: 'live' | 'test' | 'sandbox'; webhookConfigured?: boolean } | null) => {
@@ -207,6 +230,16 @@ export const PlansModal: React.FC<PlansModalProps> = ({
 
   const handleSelectTier = async (tier: PlanTier) => {
     setError(null);
+    if (adminStatus.isAdmin) {
+      setCreatingOrderFor(tier);
+      const res = await onAdminSwitchPlan(tier);
+      setCreatingOrderFor(null);
+      if (!res.ok) {
+        setError(res.error || 'Could not switch plan with Admin Access.');
+      }
+      return;
+    }
+
     if (tier === 'free') {
       setCreatingOrderFor('free');
       const res = await onDowngradeFree();
@@ -227,6 +260,23 @@ export const PlansModal: React.FC<PlansModalProps> = ({
     setPendingOrder(res.order);
     setOtpCode('');
     setStep('checkout');
+  };
+
+  const handleSubmitAdminAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!adminPassword) {
+      setError('Enter the admin password.');
+      return;
+    }
+    setAdminSubmitting(true);
+    const res = await onUnlockAdmin(adminPassword, adminTargetPlan);
+    setAdminSubmitting(false);
+    if (!res.ok) {
+      setError(res.error || 'Incorrect admin password.');
+      return;
+    }
+    setAdminPassword('');
   };
 
   const handleConfirmPayment = async (e: React.FormEvent) => {
@@ -343,6 +393,8 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                   ? 'Payment Confirmed'
                   : step === 'history'
                   ? 'Payment Receipts'
+                  : step === 'admin'
+                  ? 'Admin Access'
                   : 'Caissa Training Plans'}
               </h2>
             </div>
@@ -351,15 +403,36 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                 ? 'Complete your INR payment below to unlock your upgraded daily limits immediately.'
                 : step === 'receipt'
                 ? 'Your payment has been verified and your new daily limits are active.'
+                : step === 'admin'
+                ? 'Password-only admin unlock for instant Pro and Max access.'
+                : adminStatus.isAdmin
+                ? `Admin Access active — switch freely between Free, Pro, and Max.`
                 : `Daily quotas reset at midnight (${normUsage.date}). Paid plans require checkout in INR (₹).`}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {step === 'plans' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setStep('admin');
+                }}
+                className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                  adminStatus.isAdmin
+                    ? 'border-emerald-500/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                    : 'border-stone-200 dark:border-zinc-700 text-stone-700 dark:text-zinc-300 hover:bg-stone-50 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {adminStatus.isAdmin ? 'Admin Active' : 'Admin Access'}
+              </button>
+            )}
             {step === 'plans' && receipts.length > 0 && (
               <button
                 type="button"
                 onClick={() => setStep('history')}
-                className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium text-stone-700 dark:text-zinc-300 hover:bg-stone-50 dark:hover:bg-zinc-800 flex items-center gap-1.5"
+                className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium text-stone-700 dark:text-zinc-300 hover:bg-stone-50 dark:hover:bg-zinc-800 flex items-center gap-1.5 cursor-pointer"
               >
                 <Receipt className="w-3.5 h-3.5" />
                 Receipts ({receipts.length})
@@ -526,9 +599,17 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                       }`}
                     >
                       {creatingOrderFor === tier
-                        ? 'Starting Checkout...'
+                        ? adminStatus.isAdmin
+                          ? 'Applying...'
+                          : 'Starting Checkout...'
                         : isActive
                         ? 'Active'
+                        : adminStatus.isAdmin
+                        ? tier === 'free'
+                          ? 'Switch to Free'
+                          : tier === 'pro'
+                          ? 'Activate Pro (Admin)'
+                          : 'Activate Max (Admin)'
                         : tier === 'free'
                         ? 'Switch to Free (₹0)'
                         : tier === 'pro'
@@ -906,6 +987,192 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                   </div>
                 ))}
               </div>
+            )}
+          </div>
+        )}
+
+        {/* STEP 5: PASSWORD-ONLY ADMIN ACCESS */}
+        {step === 'admin' && (
+          <div className="max-w-lg mx-auto space-y-4">
+            {adminStatus.isAdmin ? (
+              <div className="p-5 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/25 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <div>
+                      <div className="text-sm font-bold text-stone-900 dark:text-zinc-100">
+                        Admin Access Unlocked
+                      </div>
+                      <div className="text-xs text-stone-600 dark:text-zinc-400">
+                        Choose Pro or Max below for instant access with no payment required.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onLockAdmin();
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium text-stone-700 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-900 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Lock
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {ORDERED_PLANS.map((tier) => {
+                    const isActive = currentPlan === tier;
+                    return (
+                      <button
+                        key={tier}
+                        type="button"
+                        disabled={isActive || adminSubmitting}
+                        onClick={async () => {
+                          setError(null);
+                          setAdminSubmitting(true);
+                          const res = await onAdminSwitchPlan(tier);
+                          setAdminSubmitting(false);
+                          if (!res.ok) {
+                            setError(res.error || 'Could not switch plan.');
+                          }
+                        }}
+                        className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                          isActive
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-900 dark:text-zinc-100 hover:border-emerald-500'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{PLAN_CATALOG[tier].name}</div>
+                        <div
+                          className={`text-[11px] mt-0.5 ${
+                            isActive ? 'text-emerald-100' : 'text-stone-500 dark:text-zinc-400'
+                          }`}
+                        >
+                          {tier === 'free'
+                            ? '5 analyses · 25 puzzles'
+                            : tier === 'pro'
+                            ? '50 analyses · 200 puzzles'
+                            : 'Unlimited everything'}
+                        </div>
+                        <div className="text-[11px] font-semibold mt-2">
+                          {isActive ? 'Active' : `Activate ${PLAN_CATALOG[tier].name}`}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setStep('plans')}
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Back to Plans
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleSubmitAdminAuth}
+                className="p-5 rounded-xl border border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-950 space-y-4"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm font-bold text-stone-900 dark:text-zinc-100">
+                    <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>Enter Admin Password</span>
+                  </div>
+                  <p className="text-xs text-stone-500 dark:text-zinc-400 leading-relaxed">
+                    Password-only access to unlock Pro and Max immediately without checkout.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="caissa-admin-password"
+                      className="block text-xs font-semibold text-stone-700 dark:text-zinc-300 mb-1"
+                    >
+                      Admin Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="caissa-admin-password"
+                        type={showAdminPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        value={adminPassword}
+                        onChange={(e) => {
+                          setAdminPassword(e.target.value);
+                          if (error) setError(null);
+                        }}
+                        placeholder="Enter admin password"
+                        className="w-full pl-3 pr-10 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm text-stone-900 dark:text-zinc-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminPassword((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 dark:hover:text-zinc-200"
+                        aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
+                      >
+                        {showAdminPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs font-semibold text-stone-700 dark:text-zinc-300 mb-1.5">
+                      Plan to Activate on Unlock
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['pro', 'max'] as const).map((tier) => (
+                        <button
+                          key={tier}
+                          type="button"
+                          onClick={() => setAdminTargetPlan(tier)}
+                          className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                            adminTargetPlan === tier
+                              ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                              : 'border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-700 dark:text-zinc-300'
+                          }`}
+                        >
+                          <div className="text-xs font-bold">{PLAN_CATALOG[tier].name}</div>
+                          <div className="text-[11px] opacity-80">
+                            {tier === 'pro' ? '50 analyses · 200 puzzles' : 'Infinite analyses & puzzles'}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setStep('plans');
+                    }}
+                    className="px-4 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={adminSubmitting}
+                    className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    {adminSubmitting
+                      ? 'Verifying...'
+                      : `Unlock & Activate ${PLAN_CATALOG[adminTargetPlan].name}`}
+                  </button>
+                </div>
+              </form>
             )}
           </div>
         )}

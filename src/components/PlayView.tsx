@@ -38,6 +38,7 @@ import { findBestMove } from '../engine/aiSearch';
 import { detectOpeningFromMoves } from '../catalog/openings';
 import { BOSS_RUSH_STAGES, OPENING_ROULETTE_PRESETS } from '../catalog/wildModes';
 import { ChessBoard, QueuedPremove } from './ChessBoard';
+import { FullscreenGameOverlay, FullscreenPlayerCardInfo } from './FullscreenGameOverlay';
 import { MaterialStrip } from './MaterialStrip';
 import { OtbClockView } from './OtbClockView';
 import { LiveMultiplayerBoard } from './LiveMultiplayerBoard';
@@ -51,6 +52,7 @@ import {
   Copy,
   Crown,
   Download,
+  Expand,
   Eye,
   EyeOff,
   Flag,
@@ -260,6 +262,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [userColor, setUserColor] = useState<PieceColor>('w');
   const [flipped, setFlipped] = useState<boolean>(false);
   const [zenMode, setZenMode] = useState<boolean>(false);
+  const [fullScreenGame, setFullScreenGame] = useState<boolean>(false);
+  const [startedPlayerName, setStartedPlayerName] = useState<string>(
+    () => authUser?.username || prefs.username
+  );
+  const [browserOnline, setBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [blindfoldMode, setBlindfoldMode] = useState<boolean>(false);
   const [premoveQueue, setPremoveQueue] = useState<QueuedPremove[]>([]);
   const [moveInput, setMoveInput] = useState<string>('');
@@ -306,6 +315,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
     if (prefs.kidMode) setChatDisabled(true);
   }, [prefs.kidMode]);
 
+  useEffect(() => {
+    const goOnline = () => setBrowserOnline(true);
+    const goOffline = () => setBrowserOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
   const initialFenRef = useRef<string | undefined>(initialFen || undefined);
 
   const activeRatingCategory: RatingCategory = useMemo(() => {
@@ -334,6 +354,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setOpponentLabel(null);
       setUserColor('w');
       setFlipped(false);
+      setStartedPlayerName(authUser?.username || prefs.username);
       setGameActive(true);
     }
   }, [initialFen, initialVariant]);
@@ -435,6 +456,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setClocks({ w: tc.baseSeconds, b: tc.baseSeconds });
     setSavedNotice(false);
     setAutoRematchSec(null);
+    setStartedPlayerName(authUser?.username || prefs.username);
     setGameActive(true);
     setVsSplashVisible(true);
     window.setTimeout(() => setVsSplashVisible(false), 1600);
@@ -1227,6 +1249,60 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const currentVariantInfo = VARIANTS.find((v) => v.id === boardState.variant) || VARIANTS[0];
   const topSide: PieceColor = flipped ? 'w' : 'b';
   const bottomSide: PieceColor = flipped ? 'b' : 'w';
+  const humanPlayerName = authUser?.username || prefs.username;
+
+  const buildFullscreenPlayerInfo = (side: PieceColor): FullscreenPlayerCardInfo => {
+    const timeDisplay =
+      timeControl.baseSeconds > 0
+        ? formatClock(clocks[side], prefs.tenthsDisplay || 'under10')
+        : '∞';
+    const isActiveTurn = boardState.turn === side && gameActive && !gameResult;
+
+    if (opponentMode === 'local') {
+      const isHostSide = side === 'w';
+      return {
+        side,
+        name: isHostSide ? `${humanPlayerName} (Local)` : 'Black (Local)',
+        timeDisplay,
+        isActiveTurn,
+        isOnline: isHostSide ? browserOnline : false,
+        connectionLabel: isHostSide
+          ? browserOnline
+            ? 'Online'
+            : 'Offline'
+          : 'Offline (Local)',
+        roleLabel: isHostSide ? 'You' : 'Local 2P',
+      };
+    }
+
+    const isHuman = side === userColor;
+    if (isHuman) {
+      return {
+        side,
+        name: `${humanPlayerName}${prefs.showRatings !== false ? ` (${currentUserElo})` : ''}`,
+        timeDisplay,
+        isActiveTurn,
+        isOnline: browserOnline,
+        connectionLabel: browserOnline ? 'Online' : 'Offline',
+        roleLabel: 'You',
+      };
+    }
+
+    const engineName = zenMode
+      ? 'Caissa Engine'
+      : `${opponentLabel || `Caissa Engine L${skillLevel}`}${
+          prefs.showRatings !== false ? ` (${750 + skillLevel * 200})` : ''
+        }`;
+    return {
+      side,
+      name: engineName,
+      timeDisplay,
+      isActiveTurn,
+      isOnline: false,
+      connectionLabel: 'Offline (Engine)',
+      roleLabel: 'Engine',
+    };
+  };
 
   return (
     <div className="space-y-6">
@@ -1258,18 +1334,30 @@ export const PlayView: React.FC<PlayViewProps> = ({
           ))}
         </div>
 
-        <div className="text-xs text-stone-500 dark:text-zinc-400">
-          <span>{currentVariantInfo.name}</span>
-          {prefs.showRatings !== false && (
-            <>
-              <span className="mx-1.5" aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums text-stone-700 dark:text-zinc-300">
-                {activeRatingCategory.toUpperCase()} {currentUserElo}
-              </span>
-            </>
+        <div className="flex items-center gap-3 text-xs text-stone-500 dark:text-zinc-400">
+          <div>
+            <span>{currentVariantInfo.name}</span>
+            {prefs.showRatings !== false && (
+              <>
+                <span className="mx-1.5" aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums text-stone-700 dark:text-zinc-300">
+                  {activeRatingCategory.toUpperCase()} {currentUserElo}
+                </span>
+              </>
+            )}
+            <span className="mx-1.5" aria-hidden="true">·</span>
+            <span>{isRated && opponentMode === 'ai' ? 'Rated' : 'Casual'}</span>
+          </div>
+          {(subTab === 'quick' || subTab === 'variants') && (
+            <button
+              type="button"
+              onClick={() => setFullScreenGame(true)}
+              className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-stone-50 dark:hover:bg-zinc-800 text-stone-800 dark:text-zinc-200 font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Expand className="w-3.5 h-3.5 text-emerald-600" />
+              Full Screen
+            </button>
           )}
-          <span className="mx-1.5" aria-hidden="true">·</span>
-          <span>{isRated && opponentMode === 'ai' ? 'Rated' : 'Casual'}</span>
         </div>
       </div>
 
@@ -1445,41 +1533,152 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </div>
             )}
 
-            <ChessBoard
-              state={displayedState}
-              onMove={viewPly === null ? applyPlayerOrAiMove : undefined}
-              flipped={flipped}
-              interactive={gameActive && !gameResult && viewPly === null}
-              allowedColor={opponentMode === 'local' ? 'both' : userColor}
-              boardTheme={prefs.boardTheme}
-              boardBorder={prefs.boardBorder}
+            {!fullScreenGame && (
+              <ChessBoard
+                state={displayedState}
+                onMove={viewPly === null ? applyPlayerOrAiMove : undefined}
+                flipped={flipped}
+                interactive={gameActive && !gameResult && viewPly === null}
+                allowedColor={opponentMode === 'local' ? 'both' : userColor}
+                boardTheme={prefs.boardTheme}
+                boardBorder={prefs.boardBorder}
+                pieceSet={prefs.pieceSet}
+                showCoordinates={prefs.showCoordinates}
+                highlightLegal={prefs.highlightLegalMoves}
+                showLastMove={prefs.showLastMove !== false}
+                pieceScale={prefs.pieceScale || 'normal'}
+                autoQueen={prefs.autoQueen}
+                confirmMove={prefs.confirmMove}
+                moveMethod={prefs.moveMethod}
+                keyboardCursorEnabled={prefs.keyboardCursor}
+                boardFx={prefs.boardFx !== false}
+                blindfold={blindfoldMode || !!prefs.blindfoldPieces || (!!prefs.progressiveBlindfold && moves.length >= 20)}
+                blindfoldMode={blindfoldMode ? 'all' : prefs.blindfoldMode}
+                board3d={prefs.board3d}
+                castlingStyle={prefs.castlingStyle}
+                screenReaderMode={prefs.screenReaderMode}
+                premoveQueue={opponentMode === 'ai' && premovesEnabled ? premoveQueue : []}
+                onPremoveQueueChange={opponentMode === 'ai' && premovesEnabled ? setPremoveQueue : undefined}
+                lastMove={activeLastMove}
+                fogVisibleSquares={fogVisibleSquares}
+                duckSquare={duckChess ? duckSquare : null}
+                awaitingDuckPlacement={awaitingDuckPlacement}
+                onDuckPlace={(sq) => {
+                  setDuckSquare(sq);
+                  setAwaitingDuckPlacement(false);
+                  soundFX.move();
+                }}
+                restrictedPieceType={handAndBrain ? brainPieceCall : null}
+              />
+            )}
+
+            <FullscreenGameOverlay
+              open={fullScreenGame}
+              onClose={() => setFullScreenGame(false)}
+              startedByName={startedPlayerName}
+              variantLabel={currentVariantInfo.name}
+              timeControlLabel={timeControl.label}
+              gameActive={gameActive}
+              isFinished={Boolean(gameResult)}
+              resultSummary={gameResult ? gameResult.reason : null}
+              topPlayer={buildFullscreenPlayerInfo(topSide)}
+              bottomPlayer={buildFullscreenPlayerInfo(bottomSide)}
+              displayedState={displayedState}
               pieceSet={prefs.pieceSet}
-              showCoordinates={prefs.showCoordinates}
-              highlightLegal={prefs.highlightLegalMoves}
-              showLastMove={prefs.showLastMove !== false}
-              pieceScale={prefs.pieceScale || 'normal'}
-              autoQueen={prefs.autoQueen}
-              confirmMove={prefs.confirmMove}
-              moveMethod={prefs.moveMethod}
-              keyboardCursorEnabled={prefs.keyboardCursor}
-              boardFx={prefs.boardFx !== false}
-              blindfold={blindfoldMode || !!prefs.blindfoldPieces || (!!prefs.progressiveBlindfold && moves.length >= 20)}
-              blindfoldMode={blindfoldMode ? 'all' : prefs.blindfoldMode}
-              board3d={prefs.board3d}
-              castlingStyle={prefs.castlingStyle}
-              screenReaderMode={prefs.screenReaderMode}
-              premoveQueue={opponentMode === 'ai' && premovesEnabled ? premoveQueue : []}
-              onPremoveQueueChange={opponentMode === 'ai' && premovesEnabled ? setPremoveQueue : undefined}
-              lastMove={activeLastMove}
-              fogVisibleSquares={fogVisibleSquares}
-              duckSquare={duckChess ? duckSquare : null}
-              awaitingDuckPlacement={awaitingDuckPlacement}
-              onDuckPlace={(sq) => {
-                setDuckSquare(sq);
-                setAwaitingDuckPlacement(false);
-                soundFX.move();
-              }}
-              restrictedPieceType={handAndBrain ? brainPieceCall : null}
+              moves={moves}
+              canResign={gameActive && !gameResult}
+              onResign={() =>
+                finishAndRecordGame(
+                  {
+                    status: 'resigned',
+                    winner: userColor === 'w' ? 'b' : 'w',
+                    reason: `${userColor === 'w' ? 'White' : 'Black'} resigned`,
+                  },
+                  moves,
+                  fens
+                )
+              }
+              canAbort={gameActive && !gameResult && moves.length < 2}
+              onAbort={() =>
+                finishAndRecordGame(
+                  {
+                    status: 'aborted',
+                    winner: 'draw',
+                    reason: 'Game aborted before move 2 (no rating change)',
+                  },
+                  moves,
+                  fens
+                )
+              }
+              canOfferDraw={gameActive && !gameResult}
+              onOfferDraw={() =>
+                finishAndRecordGame(
+                  { status: 'draw_agreement', winner: 'draw', reason: 'Draw agreed' },
+                  moves,
+                  fens
+                )
+              }
+              canTakeback={gameActive && !gameResult && moves.length > 0 && takebackAllowed}
+              onTakeback={handleTakeback}
+              onFlipBoard={() => setFlipped((f) => !f)}
+              onStartOrRematch={() => startNewGame()}
+              startOrRematchLabel={gameResult ? 'Play Rematch' : 'Start Game'}
+              renderBoard={(px) => (
+                <ChessBoard
+                  state={displayedState}
+                  onMove={viewPly === null ? applyPlayerOrAiMove : undefined}
+                  flipped={flipped}
+                  interactive={gameActive && !gameResult && viewPly === null}
+                  allowedColor={opponentMode === 'local' ? 'both' : userColor}
+                  boardTheme={prefs.boardTheme}
+                  boardBorder={prefs.boardBorder}
+                  pieceSet={prefs.pieceSet}
+                  showCoordinates={prefs.showCoordinates}
+                  highlightLegal={prefs.highlightLegalMoves}
+                  showLastMove={prefs.showLastMove !== false}
+                  pieceScale={prefs.pieceScale || 'normal'}
+                  autoQueen={prefs.autoQueen}
+                  confirmMove={prefs.confirmMove}
+                  moveMethod={prefs.moveMethod}
+                  keyboardCursorEnabled={prefs.keyboardCursor}
+                  boardFx={prefs.boardFx !== false}
+                  blindfold={blindfoldMode || !!prefs.blindfoldPieces || (!!prefs.progressiveBlindfold && moves.length >= 20)}
+                  blindfoldMode={blindfoldMode ? 'all' : prefs.blindfoldMode}
+                  board3d={prefs.board3d}
+                  boardPxSize={px}
+                  castlingStyle={prefs.castlingStyle}
+                  screenReaderMode={prefs.screenReaderMode}
+                  premoveQueue={opponentMode === 'ai' && premovesEnabled ? premoveQueue : []}
+                  onPremoveQueueChange={opponentMode === 'ai' && premovesEnabled ? setPremoveQueue : undefined}
+                  lastMove={activeLastMove}
+                  fogVisibleSquares={fogVisibleSquares}
+                  duckSquare={duckChess ? duckSquare : null}
+                  awaitingDuckPlacement={awaitingDuckPlacement}
+                  onDuckPlace={(sq) => {
+                    setDuckSquare(sq);
+                    setAwaitingDuckPlacement(false);
+                    soundFX.move();
+                  }}
+                  restrictedPieceType={handAndBrain ? brainPieceCall : null}
+                />
+              )}
+              belowBoardNotice={
+                <>
+                  {gameActive && !gameResult && awaitingDuckPlacement && (
+                    <div className="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                      Duck Chess: Click any empty square to place the Duck blocker!
+                    </div>
+                  )}
+                  {gameActive && !gameResult && handAndBrain && brainPieceCall && !awaitingDuckPlacement && (
+                    <div className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                      Brain says: Move a{' '}
+                      <strong className="uppercase">
+                        {({ p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' } as Record<PieceType, string>)[brainPieceCall]}
+                      </strong>
+                    </div>
+                  )}
+                </>
+              }
             />
 
             {premovesEnabled && premoveQueue.length > 0 && (
@@ -2257,6 +2456,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   Move List ({moves.length} plies)
                 </span>
                 <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setFullScreenGame(true)}
+                    className="p-1.5 rounded hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-600 dark:text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                    title="Full Screen Game"
+                  >
+                    <Expand className="w-4 h-4" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setZenMode((z) => !z)}
