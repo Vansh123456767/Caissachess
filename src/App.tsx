@@ -319,7 +319,7 @@ export default function App() {
     try {
       const raw = localStorage.getItem('caissa_prefs_v1');
       const bgApplied = localStorage.getItem('caissa_chesscom_bg_applied_v1');
-      const natureApplied = localStorage.getItem('caissa_nature_pieces_applied_v1');
+      const natureApplied = localStorage.getItem('caissa_nature_pieces_applied_v2');
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<UserPreferences>;
         let next = { ...DEFAULT_PREFS, ...parsed };
@@ -332,7 +332,7 @@ export default function App() {
           };
         }
         if (!natureApplied) {
-          localStorage.setItem('caissa_nature_pieces_applied_v1', '1');
+          localStorage.setItem('caissa_nature_pieces_applied_v2', '1');
           next = {
             ...next,
             pieceSet: 'nature',
@@ -341,7 +341,7 @@ export default function App() {
         return next;
       }
       localStorage.setItem('caissa_chesscom_bg_applied_v1', '1');
-      localStorage.setItem('caissa_nature_pieces_applied_v1', '1');
+      localStorage.setItem('caissa_nature_pieces_applied_v2', '1');
     } catch {
       // ignore
     }

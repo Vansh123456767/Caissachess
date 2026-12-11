@@ -25,9 +25,11 @@ export const ChessPiece: React.FC<ChessPieceProps> = ({
       q: 'Queen',
       k: 'King',
     };
+    const base = import.meta.env.BASE_URL || '/';
+    const normalizedBase = base.endsWith('/') ? base : `${base}/`;
     return (
       <img
-        src={`/pieces/nature/${color}${type}.png`}
+        src={`${normalizedBase}pieces/nature/${color}${type}.png`}
         alt={`${isWhite ? 'White' : 'Black'} ${pieceNames[type]}`}
         draggable={false}
         className={`${className} select-none pointer-events-none object-contain scale-[1.14] drop-shadow-[0_1.5px_1.5px_rgba(0,0,0,0.22)]`}
