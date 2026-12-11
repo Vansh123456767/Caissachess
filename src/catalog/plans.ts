@@ -1,4 +1,4 @@
-import type { DailyQuotaUsage, PlanTier } from '../types/chess';
+import type { DailyQuotaUsage, PlanTier } from '../types/chess.ts';
 
 export type { DailyQuotaUsage, PlanTier };
 

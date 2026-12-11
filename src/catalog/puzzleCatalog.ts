@@ -1,4 +1,4 @@
-import type { Puzzle } from '../types/chess';
+import type { Puzzle } from '../types/chess.ts';
 
 export type PuzzleDifficulty = 'all' | 'easy' | 'medium' | 'hard';
 export type PuzzleSortOrder = 'default' | 'rating-asc' | 'rating-desc' | 'title';

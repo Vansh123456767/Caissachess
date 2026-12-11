@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BoardAnnotation,
   BoardBorderId,
   BoardState,
   BoardThemeId,
+  CustomBoardColors,
   Move,
   MoveMethodId,
   PieceColor,
@@ -26,87 +27,351 @@ export const BOARD_THEMES: Record<
   BoardThemeId,
   { name: string; light: string; dark: string; lastMove: string; coordLight: string; coordDark: string }
 > = {
-  wood: {
-    name: 'Classic Maple',
-    light: '#f0d9b5',
-    dark: '#b58863',
-    lastMove: 'rgba(205, 210, 106, 0.55)',
-    coordLight: '#916745',
-    coordDark: '#f0d9b5',
-  },
   green: {
-    name: 'Tournament Green',
+    name: 'Green',
     light: '#eeeed2',
     dark: '#769656',
     lastMove: 'rgba(246, 246, 105, 0.52)',
     coordLight: '#5a783d',
     coordDark: '#eeeed2',
   },
+  wood: {
+    name: 'Brown',
+    light: '#f0d9b5',
+    dark: '#b58863',
+    lastMove: 'rgba(205, 210, 106, 0.55)',
+    coordLight: '#916745',
+    coordDark: '#f0d9b5',
+  },
   blue: {
-    name: 'Ocean Slate',
-    light: '#dee3e6',
-    dark: '#8ca2ad',
-    lastMove: 'rgba(130, 196, 232, 0.5)',
-    coordLight: '#5e7682',
-    coordDark: '#dee3e6',
+    name: 'Blue',
+    light: '#eae9d2',
+    dark: '#4b7399',
+    lastMove: 'rgba(115, 194, 251, 0.48)',
+    coordLight: '#3d5f80',
+    coordDark: '#eae9d2',
+  },
+  'icy-sea': {
+    name: 'Icy Sea',
+    light: '#f0f1f0',
+    dark: '#c4d8e4',
+    lastMove: 'rgba(112, 180, 224, 0.48)',
+    coordLight: '#5d7c91',
+    coordDark: '#365062',
   },
   walnut: {
-    name: 'Dark Walnut',
-    light: '#d8c3a5',
-    dark: '#7f5539',
-    lastMove: 'rgba(219, 175, 86, 0.45)',
-    coordLight: '#654028',
-    coordDark: '#d8c3a5',
+    name: 'Walnut',
+    light: '#c5a076',
+    dark: '#7b5836',
+    lastMove: 'rgba(219, 175, 86, 0.48)',
+    coordLight: '#5f4226',
+    coordDark: '#ebd5bc',
   },
-  coral: {
-    name: 'Terracotta',
-    light: '#f5e6d8',
-    dark: '#b86b52',
-    lastMove: 'rgba(245, 200, 90, 0.48)',
-    coordLight: '#8e4c37',
-    coordDark: '#f5e6d8',
+  'dark-wood': {
+    name: 'Dark Wood',
+    light: '#936e4c',
+    dark: '#523926',
+    lastMove: 'rgba(232, 188, 92, 0.45)',
+    coordLight: '#f3e2ce',
+    coordDark: '#d8be9e',
   },
-  monochrome: {
-    name: 'Newspaper Ink',
-    light: '#f4f4f5',
-    dark: '#71717a',
-    lastMove: 'rgba(16, 185, 129, 0.35)',
-    coordLight: '#52525b',
-    coordDark: '#f4f4f5',
+  'burled-wood': {
+    name: 'Burled Wood',
+    light: '#e4c298',
+    dark: '#9c5c33',
+    lastMove: 'rgba(229, 198, 98, 0.48)',
+    coordLight: '#754222',
+    coordDark: '#f5e2ca',
+  },
+  sky: {
+    name: 'Sky',
+    light: '#efefef',
+    dark: '#c2d7e2',
+    lastMove: 'rgba(116, 185, 228, 0.46)',
+    coordLight: '#607d8b',
+    coordDark: '#355160',
+  },
+  stone: {
+    name: 'Stone',
+    light: '#c9c8c5',
+    dark: '#7a7875',
+    lastMove: 'rgba(190, 210, 96, 0.46)',
+    coordLight: '#575552',
+    coordDark: '#ecebe9',
+  },
+  bases: {
+    name: 'Bases',
+    light: '#eeeed2',
+    dark: '#a38767',
+    lastMove: 'rgba(246, 246, 105, 0.5)',
+    coordLight: '#7d654b',
+    coordDark: '#eeeed2',
+  },
+  tournament: {
+    name: 'Tournament',
+    light: '#eeeed2',
+    dark: '#316549',
+    lastMove: 'rgba(246, 246, 105, 0.5)',
+    coordLight: '#28543c',
+    coordDark: '#eeeed2',
+  },
+  'eight-bit': {
+    name: '8-Bit',
+    light: '#efefef',
+    dark: '#6b9c43',
+    lastMove: 'rgba(246, 232, 92, 0.5)',
+    coordLight: '#4e752f',
+    coordDark: '#efefef',
   },
   emerald: {
-    name: 'Emerald Marble',
+    name: 'Emerald',
     light: '#e2f1e7',
     dark: '#2c6e49',
     lastMove: 'rgba(250, 204, 21, 0.45)',
     coordLight: '#1e4d33',
     coordDark: '#e2f1e7',
   },
+  marble: {
+    name: 'Marble',
+    light: '#efefef',
+    dark: '#7e919c',
+    lastMove: 'rgba(129, 182, 76, 0.44)',
+    coordLight: '#54646e',
+    coordDark: '#efefef',
+  },
+  glass: {
+    name: 'Glass',
+    light: '#e3e8ee',
+    dark: '#5e6a77',
+    lastMove: 'rgba(129, 182, 76, 0.44)',
+    coordLight: '#46505b',
+    coordDark: '#e3e8ee',
+  },
+  graffiti: {
+    name: 'Graffiti',
+    light: '#dadada',
+    dark: '#6c7a89',
+    lastMove: 'rgba(250, 204, 21, 0.44)',
+    coordLight: '#4a5562',
+    coordDark: '#f1f5f9',
+  },
+  light: {
+    name: 'Light',
+    light: '#f2f2f2',
+    dark: '#d8d8d8',
+    lastMove: 'rgba(129, 182, 76, 0.42)',
+    coordLight: '#6b7280',
+    coordDark: '#4b5563',
+  },
+  lolz: {
+    name: 'Lolz',
+    light: '#dadada',
+    dark: '#629924',
+    lastMove: 'rgba(246, 246, 105, 0.48)',
+    coordLight: '#497319',
+    coordDark: '#f2f2f2',
+  },
+  metal: {
+    name: 'Metal',
+    light: '#d7dbde',
+    dark: '#7f8a93',
+    lastMove: 'rgba(129, 182, 76, 0.42)',
+    coordLight: '#555f68',
+    coordDark: '#eef1f3',
+  },
+  neon: {
+    name: 'Neon',
+    light: '#40434a',
+    dark: '#23262b',
+    lastMove: 'rgba(129, 182, 76, 0.48)',
+    coordLight: '#d1d5db',
+    coordDark: '#9ca3af',
+  },
   midnight: {
-    name: 'Midnight Neon',
+    name: 'Midnight',
     light: '#273248',
     dark: '#141a29',
     lastMove: 'rgba(56, 189, 248, 0.4)',
     coordLight: '#94a3b8',
     coordDark: '#cbd5e1',
   },
+  monochrome: {
+    name: 'Newspaper',
+    light: '#ffffff',
+    dark: '#999999',
+    lastMove: 'rgba(129, 182, 76, 0.4)',
+    coordLight: '#555555',
+    coordDark: '#ffffff',
+  },
+  orange: {
+    name: 'Orange',
+    light: '#fce4b2',
+    dark: '#d08b18',
+    lastMove: 'rgba(255, 240, 120, 0.48)',
+    coordLight: '#9c650c',
+    coordDark: '#fff6df',
+  },
+  parchment: {
+    name: 'Parchment',
+    light: '#e9dfc9',
+    dark: '#b8a585',
+    lastMove: 'rgba(218, 190, 88, 0.48)',
+    coordLight: '#7b6b50',
+    coordDark: '#f7f2e7',
+  },
+  purple: {
+    name: 'Purple',
+    light: '#efefef',
+    dark: '#8877b7',
+    lastMove: 'rgba(196, 178, 255, 0.48)',
+    coordLight: '#635391',
+    coordDark: '#efefef',
+  },
+  red: {
+    name: 'Red',
+    light: '#f5dbc3',
+    dark: '#bb5746',
+    lastMove: 'rgba(250, 210, 96, 0.48)',
+    coordLight: '#8e3c2e',
+    coordDark: '#fceddf',
+  },
+  coral: {
+    name: 'Coral',
+    light: '#f5e6d8',
+    dark: '#b86b52',
+    lastMove: 'rgba(245, 200, 90, 0.48)',
+    coordLight: '#8e4c37',
+    coordDark: '#f5e6d8',
+  },
   rosewood: {
-    name: 'Tournament Rosewood',
+    name: 'Rosewood',
     light: '#f3dccb',
     dark: '#8d3b32',
     lastMove: 'rgba(251, 191, 36, 0.45)',
     coordLight: '#6b2720',
     coordDark: '#f3dccb',
   },
-  glass: {
-    name: 'Minimalist Glass',
-    light: '#f8fafc',
-    dark: '#cbd5e1',
-    lastMove: 'rgba(16, 185, 129, 0.35)',
-    coordLight: '#64748b',
-    coordDark: '#334155',
+  sand: {
+    name: 'Sand',
+    light: '#e3c16f',
+    dark: '#b88b4a',
+    lastMove: 'rgba(246, 246, 105, 0.45)',
+    coordLight: '#7c5c2d',
+    coordDark: '#f7ebd1',
+  },
+  tan: {
+    name: 'Tan',
+    light: '#e6ccab',
+    dark: '#b58863',
+    lastMove: 'rgba(225, 210, 98, 0.48)',
+    coordLight: '#845d3d',
+    coordDark: '#f5e8d7',
+  },
+  bubblegum: {
+    name: 'Bubblegum',
+    light: '#f6dde8',
+    dark: '#ea7aa0',
+    lastMove: 'rgba(255, 232, 130, 0.48)',
+    coordLight: '#b34b6f',
+    coordDark: '#fff3f8',
+  },
+  checkers: {
+    name: 'Checkers',
+    light: '#f2f2f2',
+    dark: '#c93430',
+    lastMove: 'rgba(250, 204, 21, 0.48)',
+    coordLight: '#9d221f',
+    coordDark: '#ffffff',
+  },
+  dash: {
+    name: 'Dash',
+    light: '#d6dce2',
+    dark: '#556475',
+    lastMove: 'rgba(129, 182, 76, 0.46)',
+    coordLight: '#3f4c5a',
+    coordDark: '#edf2f7',
+  },
+  gold: {
+    name: 'Gold',
+    light: '#f6e5b9',
+    dark: '#b79238',
+    lastMove: 'rgba(255, 245, 140, 0.48)',
+    coordLight: '#856720',
+    coordDark: '#fdf6e2',
+  },
+  saddle: {
+    name: 'Saddle',
+    light: '#d7b892',
+    dark: '#8b5a2b',
+    lastMove: 'rgba(225, 196, 94, 0.45)',
+    coordLight: '#663f1c',
+    coordDark: '#f3e3ce',
   },
 };
+
+export interface ResolvedBoardPalette {
+  name: string;
+  light: string;
+  dark: string;
+  lastMove: string;
+  coordLight: string;
+  coordDark: string;
+  isCustom: boolean;
+}
+
+function getHexLuminance(hex: string): number {
+  const clean = hex.trim().replace(/^#/, '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((ch) => ch + ch)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const parsed = Number.parseInt(full, 16);
+  if (Number.isNaN(parsed)) return 128;
+  const r = (parsed >> 16) & 255;
+  const g = (parsed >> 8) & 255;
+  const b = parsed & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+export function pickCoordContrast(squareHex: string): string {
+  return getHexLuminance(squareHex) > 142 ? '#2b2623' : '#f5f4f0';
+}
+
+export const BoardPaletteContext = createContext<CustomBoardColors | null>(null);
+
+export function resolveBoardPalette(
+  boardTheme: BoardThemeId = 'green',
+  customColors?: CustomBoardColors | null
+): ResolvedBoardPalette {
+  const preset = BOARD_THEMES[boardTheme] || BOARD_THEMES.green;
+  if (customColors && customColors.light && customColors.dark) {
+    return {
+      name: 'Custom',
+      light: customColors.light,
+      dark: customColors.dark,
+      lastMove: 'rgba(246, 246, 105, 0.48)',
+      coordLight: pickCoordContrast(customColors.light),
+      coordDark: pickCoordContrast(customColors.dark),
+      isCustom: true,
+    };
+  }
+  return { ...preset, isCustom: false };
+}
+
+export function useResolvedBoardPalette(
+  boardTheme: BoardThemeId = 'green',
+  customColors?: CustomBoardColors | null
+): ResolvedBoardPalette {
+  const contextCustom = useContext(BoardPaletteContext);
+  const effectiveCustom = customColors !== undefined ? customColors : contextCustom;
+  return useMemo(
+    () => resolveBoardPalette(boardTheme, effectiveCustom),
+    [boardTheme, effectiveCustom]
+  );
+}
 
 export interface QueuedPremove {
   from: [number, number];
@@ -120,6 +385,7 @@ interface ChessBoardProps {
   interactive?: boolean;
   allowedColor?: PieceColor | 'both';
   boardTheme?: BoardThemeId;
+  customBoardColors?: CustomBoardColors | null;
   pieceSet?: PieceSetId;
   showCoordinates?: boolean;
   highlightLegal?: boolean;
@@ -171,8 +437,9 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   flipped = false,
   interactive = true,
   allowedColor = 'both',
-  boardTheme = 'wood',
-  pieceSet = 'classic',
+  boardTheme = 'green',
+  customBoardColors,
+  pieceSet = 'nature',
   showCoordinates = true,
   highlightLegal = true,
   showLastMove = true,
@@ -245,7 +512,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   }, [state.turn, state.fullmoveNumber]);
 
   const rightClickStart = useRef<string | null>(null);
-  const theme = BOARD_THEMES[boardTheme] || BOARD_THEMES.wood;
+  const theme = useResolvedBoardPalette(boardTheme, customBoardColors);
 
   const legalMoves = useMemo(() => {
     if (!interactive || awaitingDuckPlacement) return [];

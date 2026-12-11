@@ -4,44 +4,40 @@
   var percentEl = document.getElementById('caissa-splash-percent');
   var progressTrack = document.getElementById('caissa-splash-progressbar');
 
-  // Apply light/dark surface immediately from saved user preferences or system preference
-  var isDark = false;
+  // Apply light/dark Chess.com charcoal surface immediately from saved user preferences
+  var isDark = true;
   try {
     var rawPrefs = window.localStorage.getItem('caissa_prefs_v1');
-    if (rawPrefs) {
+    var bgApplied = window.localStorage.getItem('caissa_chesscom_bg_applied_v1');
+    if (rawPrefs && bgApplied) {
       var parsed = JSON.parse(rawPrefs);
-      if (parsed && parsed.theme === 'dark') isDark = true;
-    } else if (
-      window.matchMedia &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches
-    ) {
-      isDark = true;
+      if (parsed && parsed.theme === 'light') isDark = false;
     }
   } catch (e) {
     // Ignore storage access errors in restricted browsers
   }
 
   if (splash) {
-    splash.style.backgroundColor = isDark ? '#09090b' : '#fafaf9';
-    splash.style.color = isDark ? '#f4f4f5' : '#1c1917';
+    splash.style.backgroundColor = isDark ? '#302e2b' : '#efeeea';
+    splash.style.color = isDark ? '#f5f5f4' : '#312e2b';
     var titleEl = document.getElementById('caissa-splash-title');
     var labelEl = document.getElementById('caissa-splash-label');
     var ringBg = document.getElementById('caissa-splash-ring-bg');
     var ringArc = document.getElementById('caissa-splash-ring-arc');
-    if (titleEl) titleEl.style.color = isDark ? '#f4f4f5' : '#1c1917';
-    if (labelEl) labelEl.style.color = isDark ? '#d4d4d8' : '#44403c';
-    if (percentEl) percentEl.style.color = isDark ? '#a1a1aa' : '#78716c';
+    if (titleEl) titleEl.style.color = isDark ? '#ffffff' : '#312e2b';
+    if (labelEl) labelEl.style.color = isDark ? '#e7e5e4' : '#4b4844';
+    if (percentEl) percentEl.style.color = isDark ? '#a8a29e' : '#78716c';
     if (progressTrack) {
-      progressTrack.style.backgroundColor = isDark ? '#27272a' : '#e7e5e4';
+      progressTrack.style.backgroundColor = isDark ? '#3d3a36' : '#dddcd7';
     }
     if (barFill) {
-      barFill.style.backgroundColor = isDark ? '#10b981' : '#059669';
+      barFill.style.backgroundColor = isDark ? '#81b64c' : '#5d9948';
     }
     if (ringBg) {
-      ringBg.setAttribute('stroke', isDark ? '#27272a' : '#e7e5e4');
+      ringBg.setAttribute('stroke', isDark ? '#3d3a36' : '#dddcd7');
     }
     if (ringArc) {
-      ringArc.setAttribute('stroke', isDark ? '#10b981' : '#059669');
+      ringArc.setAttribute('stroke', isDark ? '#81b64c' : '#5d9948');
     }
   }
 

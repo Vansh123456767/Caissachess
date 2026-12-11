@@ -41,6 +41,8 @@ import { ShareModal, type ShareSessionContext } from './components/ShareModal';
 import { AccountEcosystemModal } from './components/AccountEcosystemModal';
 import { SocialOverlayBar } from './components/SocialOverlayBar';
 import { StartupSplash } from './components/StartupSplash';
+import { BoardPaletteContext, useResolvedBoardPalette } from './components/ChessBoard';
+import { BoardColorChangerModal } from './components/BoardColorChangerModal';
 import {
   DEFAULT_GLICKO2_ENTRY,
   classifyRatingCategory,
@@ -75,10 +77,11 @@ import {
 type MainTab = 'play' | 'analysis' | 'puzzles' | 'tournaments' | 'community';
 
 const DEFAULT_PREFS: UserPreferences = {
-  theme: 'light',
-  boardTheme: 'wood',
-  pieceSet: 'classic',
-  bgTheme: 'clean',
+  theme: 'dark',
+  boardTheme: 'green',
+  customBoardColors: null,
+  pieceSet: 'nature',
+  bgTheme: 'chesscom',
   language: 'en',
   soundEnabled: true,
   soundTheme: 'standard',
@@ -315,7 +318,30 @@ export default function App() {
   const [prefs, setPrefs] = useState<UserPreferences>(() => {
     try {
       const raw = localStorage.getItem('caissa_prefs_v1');
-      if (raw) return { ...DEFAULT_PREFS, ...JSON.parse(raw) };
+      const bgApplied = localStorage.getItem('caissa_chesscom_bg_applied_v1');
+      const natureApplied = localStorage.getItem('caissa_nature_pieces_applied_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<UserPreferences>;
+        let next = { ...DEFAULT_PREFS, ...parsed };
+        if (!bgApplied) {
+          localStorage.setItem('caissa_chesscom_bg_applied_v1', '1');
+          next = {
+            ...next,
+            theme: 'dark',
+            bgTheme: 'chesscom',
+          };
+        }
+        if (!natureApplied) {
+          localStorage.setItem('caissa_nature_pieces_applied_v1', '1');
+          next = {
+            ...next,
+            pieceSet: 'nature',
+          };
+        }
+        return next;
+      }
+      localStorage.setItem('caissa_chesscom_bg_applied_v1', '1');
+      localStorage.setItem('caissa_nature_pieces_applied_v1', '1');
     } catch {
       // ignore
     }
@@ -363,6 +389,7 @@ export default function App() {
   });
   const [analysisSection, setAnalysisSection] = useState<'tools' | 'studies'>('tools');
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [boardColorOpen, setBoardColorOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [playShareInfo, setPlayShareInfo] = useState<{
@@ -1081,6 +1108,7 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
+    root.classList.toggle('theme-chesscom', prefs.bgTheme === 'chesscom');
     const langObj = LANGUAGES.find((l) => l.code === prefs.language);
     root.dir = langObj?.dir || 'ltr';
     soundFX.enabled = prefs.soundEnabled;
@@ -1209,6 +1237,7 @@ export default function App() {
   const t = (key: string) => translate(prefs.language, key);
 
   const bgClasses: Record<UserPreferences['bgTheme'], string> = {
+    chesscom: 'bg-[#efeeea] dark:bg-[#302e2b]',
     clean: 'bg-stone-50 dark:bg-zinc-950',
     'warm-linen': 'bg-[#f6f2ea] dark:bg-[#141210]',
     'obsidian-grid':
@@ -1324,7 +1353,10 @@ export default function App() {
     window.__CAISSA_APP_MOUNTED__ = true;
   }, []);
 
+  const activeBoardPalette = useResolvedBoardPalette(prefs.boardTheme, prefs.customBoardColors);
+
   return (
+    <BoardPaletteContext.Provider value={prefs.customBoardColors || null}>
     <div className={`min-h-screen flex flex-col transition-colors ${bgClasses[prefs.bgTheme]}`}>
       {showStartupSplash && (
         <StartupSplash
@@ -1333,7 +1365,7 @@ export default function App() {
         />
       )}
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 border-b border-stone-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-sm">
+      <header className="sticky top-0 z-40 border-b border-stone-200 dark:border-[#3d3a36] bg-white/95 dark:bg-[#262421]/95 backdrop-blur-sm">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
           {/* Zone 1: Single wordmark */}
           <button
@@ -1485,6 +1517,21 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setBoardColorOpen(true)}
+              className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+              title="Board Color Changer"
+              aria-label="Open board color changer"
+            >
+              <span className="w-3.5 h-3.5 rounded-xs overflow-hidden grid grid-cols-2 grid-rows-2 border border-stone-300 dark:border-zinc-600 shrink-0">
+                <span style={{ backgroundColor: activeBoardPalette.light }} />
+                <span style={{ backgroundColor: activeBoardPalette.dark }} />
+                <span style={{ backgroundColor: activeBoardPalette.dark }} />
+                <span style={{ backgroundColor: activeBoardPalette.light }} />
+              </span>
+              <span className="hidden md:inline">Board Color</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShareModalOpen(true)}
               className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
               title="Share direct session URL & QR code"
@@ -1501,7 +1548,7 @@ export default function App() {
               title={t('preferences')}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">{t('preferences')}</span>
+              <span className="hidden sm:inline">{t('preferences')}</span>
             </button>
           </div>
         </div>
@@ -1543,6 +1590,7 @@ export default function App() {
               setInitialChallengeRoomId(null);
               setSpectateRoomId(null);
             }}
+            onOpenBoardColorChanger={() => setBoardColorOpen(true)}
             onShareStateChange={setPlayShareInfo}
             onGameCompleted={(rec, meta) => {
               setGames((prev) => [rec, ...prev]);
@@ -1748,7 +1796,7 @@ export default function App() {
       </main>
 
       {/* Quiet, Honest Footer */}
-      <footer className="border-t border-stone-200 dark:border-zinc-800 py-4 px-4 sm:px-6 text-xs text-stone-500 dark:text-zinc-400">
+      <footer className="border-t border-stone-200 dark:border-[#3d3a36] bg-white/60 dark:bg-[#262421]/80 py-4 px-4 sm:px-6 text-xs text-stone-500 dark:text-zinc-400">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
           <span>
             Caissa Chess · {t('zeroAds')} · Standard & 8 Variants · Local-first PGN & Studies
@@ -1797,6 +1845,13 @@ export default function App() {
         onChange={setPrefs}
         unlockedCosmetics={progression.unlockedCosmetics}
         onOpenEcosystem={() => setEcoModalOpen(true)}
+      />
+
+      <BoardColorChangerModal
+        open={boardColorOpen}
+        onClose={() => setBoardColorOpen(false)}
+        prefs={prefs}
+        onChange={setPrefs}
       />
 
       <AccountEcosystemModal
@@ -2019,5 +2074,6 @@ export default function App() {
         onChallengeFriend={handleChallengeVariant}
       />
     </div>
+    </BoardPaletteContext.Provider>
   );
 }

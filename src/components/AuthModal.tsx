@@ -191,9 +191,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await resp.json().catch(() => ({}));
+      const rawText = await resp.text();
+      let data: { token?: string; user?: AuthUser; error?: string } = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as { token?: string; user?: AuthUser; error?: string }) : {};
+      } catch {
+        data = {};
+      }
       if (!resp.ok || !data?.token || !data?.user) {
-        setError(data?.error || 'Authentication failed. Please try again.');
+        setError(
+          data?.error ||
+            (resp.ok
+              ? 'Server returned an invalid response. Please refresh and try again.'
+              : `Authentication failed (HTTP ${resp.status}). Please try again.`)
+        );
         return;
       }
 

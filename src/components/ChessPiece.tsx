@@ -11,10 +11,29 @@ interface ChessPieceProps {
 export const ChessPiece: React.FC<ChessPieceProps> = ({
   color,
   type,
-  pieceSet = 'classic',
+  pieceSet = 'nature',
   className = 'w-full h-full',
 }) => {
   const isWhite = color === 'w';
+
+  if (pieceSet === 'nature') {
+    const pieceNames: Record<PieceType, string> = {
+      p: 'Pawn',
+      r: 'Rook',
+      n: 'Knight',
+      b: 'Bishop',
+      q: 'Queen',
+      k: 'King',
+    };
+    return (
+      <img
+        src={`/pieces/nature/${color}${type}.png`}
+        alt={`${isWhite ? 'White' : 'Black'} ${pieceNames[type]}`}
+        draggable={false}
+        className={`${className} select-none pointer-events-none object-contain scale-[1.14] drop-shadow-[0_1.5px_1.5px_rgba(0,0,0,0.22)]`}
+      />
+    );
+  }
 
   // Palette per piece set
   const palette = {

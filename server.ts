@@ -1307,79 +1307,96 @@ async function startServer() {
 
   // ==================== AUTHENTICATION ROUTES ====================
   app.post('/api/auth/register', (req: Request, res: Response) => {
-    if (!checkAuthRateLimit(req, res)) return;
-    const rawUsername = normalizeUsername(req.body?.username);
-    const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+    try {
+      if (!checkAuthRateLimit(req, res)) return;
+      const rawUsername = normalizeUsername(req.body?.username);
+      const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (rawUsername.length < 3 || rawUsername.length > 48 || !USERNAME_REGEX.test(rawUsername)) {
-      res.status(400).json({
-        error:
-          'Username must be 3 to 48 characters (letters, numbers, spaces, _, ., -, @, or +).',
-      });
-      return;
+      if (rawUsername.length < 3 || rawUsername.length > 48 || !USERNAME_REGEX.test(rawUsername)) {
+        res.status(400).json({
+          error:
+            'Username must be 3 to 48 characters (letters, numbers, spaces, _, ., -, @, or +).',
+        });
+        return;
+      }
+      if (rawPassword.length < 6 || rawPassword.length > 128) {
+        res.status(400).json({
+          error: 'Password must be between 6 and 128 characters.',
+        });
+        return;
+      }
+
+      const lower = rawUsername.toLowerCase();
+      if (store.users.some((u) => u.usernameLower === lower)) {
+        res.status(409).json({ error: 'That username is already registered.' });
+        return;
+      }
+
+      const claimBlitz = Number(req.body?.claimRatings?.blitz);
+      const claimedRating =
+        Number.isFinite(claimBlitz) && claimBlitz >= 400 && claimBlitz <= 3500
+          ? Math.round(claimBlitz)
+          : 1620;
+
+      const rawVisitorId = typeof req.body?.visitorId === 'string' ? req.body.visitorId.trim() : '';
+      const validVisitorId = /^[a-zA-Z0-9_-]{8,64}$/.test(rawVisitorId) ? rawVisitorId : '';
+
+      const user: StoredUser = {
+        id: `usr-${crypto.randomUUID()}`,
+        username: rawUsername,
+        usernameLower: lower,
+        passwordHash: hashPassword(rawPassword),
+        rating: claimedRating,
+        createdAt: new Date().toISOString(),
+        plan: 'free',
+        quota: { date: getTodayQuotaDate(), analysisUsed: 0, puzzlesUsed: 0 },
+        isBot: isBotAccount({ username: rawUsername, isBot: Boolean(req.body?.isBot) }),
+      };
+      store.users.push(user);
+      if (validVisitorId) {
+        store.visitors = store.visitors.filter((v) => v.id !== validVisitorId);
+      }
+      try {
+        saveStore(store);
+      } catch (saveErr) {
+        store.users = store.users.filter((u) => u.id !== user.id);
+        console.error('Failed to persist new user:', saveErr);
+        res.status(500).json({ error: 'Could not save new account. Please try again.' });
+        return;
+      }
+
+      const token = signToken(user);
+      res.status(201).json({ token, user: toPublicUser(user) });
+    } catch (err) {
+      console.error('Auth register error:', err);
+      res.status(500).json({ error: 'Account creation failed on server. Please try again.' });
     }
-    if (rawPassword.length < 6 || rawPassword.length > 128) {
-      res.status(400).json({
-        error: 'Password must be between 6 and 128 characters.',
-      });
-      return;
-    }
-
-    const lower = rawUsername.toLowerCase();
-    if (store.users.some((u) => u.usernameLower === lower)) {
-      res.status(409).json({ error: 'That username is already registered.' });
-      return;
-    }
-
-    const claimBlitz = Number(req.body?.claimRatings?.blitz);
-    const claimedRating =
-      Number.isFinite(claimBlitz) && claimBlitz >= 400 && claimBlitz <= 3500
-        ? Math.round(claimBlitz)
-        : 1620;
-
-    const rawVisitorId = typeof req.body?.visitorId === 'string' ? req.body.visitorId.trim() : '';
-    const validVisitorId = /^[a-zA-Z0-9_-]{8,64}$/.test(rawVisitorId) ? rawVisitorId : '';
-
-    const user: StoredUser = {
-      id: `usr-${crypto.randomUUID()}`,
-      username: rawUsername,
-      usernameLower: lower,
-      passwordHash: hashPassword(rawPassword),
-      rating: claimedRating,
-      createdAt: new Date().toISOString(),
-      plan: 'free',
-      quota: { date: getTodayQuotaDate(), analysisUsed: 0, puzzlesUsed: 0 },
-      isBot: isBotAccount({ username: rawUsername, isBot: Boolean(req.body?.isBot) }),
-    };
-    store.users.push(user);
-    if (validVisitorId) {
-      store.visitors = store.visitors.filter((v) => v.id !== validVisitorId);
-    }
-    saveStore(store);
-
-    const token = signToken(user);
-    res.status(201).json({ token, user: toPublicUser(user) });
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
-    if (!checkAuthRateLimit(req, res)) return;
-    const rawUsername = normalizeUsername(req.body?.username);
-    const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+    try {
+      if (!checkAuthRateLimit(req, res)) return;
+      const rawUsername = normalizeUsername(req.body?.username);
+      const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (!rawUsername || !rawPassword) {
-      res.status(400).json({ error: 'Username and password are required.' });
-      return;
+      if (!rawUsername || !rawPassword) {
+        res.status(400).json({ error: 'Username and password are required.' });
+        return;
+      }
+
+      const lower = rawUsername.toLowerCase();
+      const user = store.users.find((u) => u.usernameLower === lower);
+      if (!user || !verifyPassword(rawPassword, user.passwordHash)) {
+        res.status(401).json({ error: 'Invalid username or password.' });
+        return;
+      }
+
+      const token = signToken(user);
+      res.json({ token, user: toPublicUser(user) });
+    } catch (err) {
+      console.error('Auth login error:', err);
+      res.status(500).json({ error: 'Sign in failed on server. Please try again.' });
     }
-
-    const lower = rawUsername.toLowerCase();
-    const user = store.users.find((u) => u.usernameLower === lower);
-    if (!user || !verifyPassword(rawPassword, user.passwordHash)) {
-      res.status(401).json({ error: 'Invalid username or password.' });
-      return;
-    }
-
-    const token = signToken(user);
-    res.json({ token, user: toPublicUser(user) });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res: Response) => {

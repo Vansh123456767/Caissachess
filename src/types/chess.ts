@@ -431,17 +431,43 @@ export interface NotificationItem {
 
 export type ThemeMode = 'light' | 'dark';
 export type BoardThemeId =
-  | 'wood'
   | 'green'
+  | 'wood'
   | 'blue'
+  | 'icy-sea'
   | 'walnut'
-  | 'coral'
-  | 'monochrome'
+  | 'dark-wood'
+  | 'burled-wood'
+  | 'sky'
+  | 'stone'
+  | 'bases'
+  | 'tournament'
+  | 'eight-bit'
   | 'emerald'
+  | 'marble'
+  | 'glass'
+  | 'graffiti'
+  | 'light'
+  | 'lolz'
+  | 'metal'
+  | 'neon'
   | 'midnight'
+  | 'monochrome'
+  | 'orange'
+  | 'parchment'
+  | 'purple'
+  | 'red'
+  | 'coral'
   | 'rosewood'
-  | 'glass';
+  | 'sand'
+  | 'tan'
+  | 'bubblegum'
+  | 'checkers'
+  | 'dash'
+  | 'gold'
+  | 'saddle';
 export type PieceSetId =
+  | 'nature'
   | 'classic'
   | 'neo'
   | 'alpha'
@@ -452,7 +478,7 @@ export type PieceSetId =
   | 'obsidian';
 export type BoardBorderId = 'classic' | 'gold-trim' | 'neon-glow';
 export type AvatarFrameId = 'none' | 'emerald-crown' | 'amber-flame' | 'royal-gold' | 'cyber-pulse';
-export type BgThemeId = 'clean' | 'warm-linen' | 'obsidian-grid' | 'forest-slate';
+export type BgThemeId = 'chesscom' | 'clean' | 'warm-linen' | 'obsidian-grid' | 'forest-slate';
 export type SoundThemeId = 'standard' | 'wood' | 'futuristic' | 'retro' | 'shogi';
 export type MoveMethodId = 'both' | 'click' | 'drag';
 
@@ -616,9 +642,15 @@ export interface ApiTokenRecord {
   createdAt: string;
 }
 
+export interface CustomBoardColors {
+  light: string;
+  dark: string;
+}
+
 export interface UserPreferences {
   theme: ThemeMode;
   boardTheme: BoardThemeId;
+  customBoardColors?: CustomBoardColors | null;
   pieceSet: PieceSetId;
   bgTheme: BgThemeId;
   language: LanguageCode;

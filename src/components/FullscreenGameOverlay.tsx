@@ -234,12 +234,12 @@ export const FullscreenGameOverlay: React.FC<FullscreenGameOverlayProps> = ({
       ref={containerRef}
       role="dialog"
       aria-label="Full screen chess board"
-      className="fixed inset-0 z-50 bg-stone-100 dark:bg-zinc-950 text-stone-900 dark:text-zinc-100 overflow-y-auto lg:overflow-hidden"
+      className="fixed inset-0 z-50 bg-[#efeeea] dark:bg-[#302e2b] text-stone-900 dark:text-zinc-100 overflow-y-auto lg:overflow-hidden"
     >
       <div className="min-h-screen lg:h-screen w-full px-4 py-4 lg:px-6 lg:py-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* TOP-LEFT SIDE: Player who started the game + Resign, Draw Offer, Takeback Offer */}
         <aside className="lg:col-span-3 flex flex-col justify-start gap-4">
-          <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-4">
+          <div className="bg-white dark:bg-[#262421] border border-stone-200 dark:border-[#3d3a36] rounded-xl p-4 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 space-y-0.5">
                 <div className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">

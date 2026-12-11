@@ -1,4 +1,4 @@
-import {
+import type {
   BoardState,
   CastlingRights,
   ChessVariant,
@@ -9,7 +9,7 @@ import {
   PieceColor,
   PieceType,
   VariantInfo,
-} from '../types/chess';
+} from '../types/chess.ts';
 
 export const VARIANTS: VariantInfo[] = [
   {

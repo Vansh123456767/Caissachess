@@ -63,7 +63,7 @@ import {
   OPENING_CATALOG,
 } from '../catalog/openings';
 import { TABLEBASE_PRESETS } from '../catalog/puzzlesAndLessons';
-import { ChessBoard, BOARD_THEMES } from './ChessBoard';
+import { ChessBoard, useResolvedBoardPalette } from './ChessBoard';
 import { ChessPiece } from './ChessPiece';
 import { EvalBar } from './EvalBar';
 import { MaterialStrip } from './MaterialStrip';
@@ -1621,7 +1621,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   };
 
   const topLine = lines[0];
-  const boardThemePalette = BOARD_THEMES[prefs.boardTheme] || BOARD_THEMES.wood;
+  const boardThemePalette = useResolvedBoardPalette(prefs.boardTheme, prefs.customBoardColors);
 
   return (
     <div className="space-y-6">

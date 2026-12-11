@@ -36,7 +36,7 @@ const EN_STRINGS: Record<string, string> = {
   navPuzzles: 'Puzzles',
   navTournaments: 'Tournaments',
   navCommunity: 'Community',
-  preferences: 'Preferences',
+  preferences: 'Settings',
   analysisBoard: 'Analysis Board',
   studies: 'Studies',
   insights: 'Insights',

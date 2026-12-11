@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BoardThemeId, PieceSetId, UserPreferences } from '../types/chess';
-import { BOARD_THEMES } from './ChessBoard';
+import { useResolvedBoardPalette } from './ChessBoard';
 import { ChessPiece } from './ChessPiece';
 import { coordToSq, createInitialState, FILES, RANKS, sqToCoord } from '../engine/chessEngine';
 import { soundFX } from '../utils/sound';
@@ -57,7 +57,7 @@ export const CoordinatesTrainer: React.FC<CoordinatesTrainerProps> = ({ prefs })
   const endAtRef = useRef<number>(0);
   const promptShownAtRef = useRef<number>(Date.now());
   const startingBoard = useMemo(() => createInitialState('standard').board, []);
-  const theme = BOARD_THEMES[prefs.boardTheme as BoardThemeId] || BOARD_THEMES.wood;
+  const theme = useResolvedBoardPalette(prefs.boardTheme as BoardThemeId, prefs.customBoardColors);
 
   const isFlipped =
     orientation === 'black' ? true : orientation === 'white' ? false : roundFlipped;

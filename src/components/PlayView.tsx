@@ -37,7 +37,7 @@ import {
 import { findBestMove } from '../engine/aiSearch';
 import { detectOpeningFromMoves } from '../catalog/openings';
 import { BOSS_RUSH_STAGES, OPENING_ROULETTE_PRESETS } from '../catalog/wildModes';
-import { ChessBoard, QueuedPremove } from './ChessBoard';
+import { ChessBoard, QueuedPremove, useResolvedBoardPalette } from './ChessBoard';
 import { FullscreenGameOverlay, FullscreenPlayerCardInfo } from './FullscreenGameOverlay';
 import { MaterialStrip } from './MaterialStrip';
 import { OtbClockView } from './OtbClockView';
@@ -88,6 +88,7 @@ interface PlayViewProps {
   initialSpectateRoomId?: string | null;
   defeatedBossIds?: string[];
   onClearChallenge?: () => void;
+  onOpenBoardColorChanger?: () => void;
   onShareStateChange?: (info: {
     liveRoom?: {
       roomId: string;
@@ -196,6 +197,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   initialSpectateRoomId = null,
   defeatedBossIds = [],
   onClearChallenge,
+  onOpenBoardColorChanger,
   onShareStateChange,
   onGameCompleted,
   onArcadeReward,
@@ -208,6 +210,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     timeControl: string;
     status: 'waiting' | 'active' | 'finished';
   } | null>(null);
+  const activeBoardPalette = useResolvedBoardPalette(prefs.boardTheme, prefs.customBoardColors);
   const [subTab, setSubTab] = useState<PlaySubTab>(
     initialChallengeRoomId || initialSpectateRoomId
       ? 'live'
@@ -1348,16 +1351,34 @@ export const PlayView: React.FC<PlayViewProps> = ({
             <span className="mx-1.5" aria-hidden="true">·</span>
             <span>{isRated && opponentMode === 'ai' ? 'Rated' : 'Casual'}</span>
           </div>
-          {(subTab === 'quick' || subTab === 'variants') && (
-            <button
-              type="button"
-              onClick={() => setFullScreenGame(true)}
-              className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-stone-50 dark:hover:bg-zinc-800 text-stone-800 dark:text-zinc-200 font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-            >
-              <Expand className="w-3.5 h-3.5 text-emerald-600" />
-              Full Screen
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {onOpenBoardColorChanger && (
+              <button
+                type="button"
+                onClick={onOpenBoardColorChanger}
+                className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-stone-50 dark:hover:bg-zinc-800 text-stone-800 dark:text-zinc-200 font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                title="Change board square colors"
+              >
+                <span className="w-3.5 h-3.5 rounded-xs overflow-hidden grid grid-cols-2 grid-rows-2 border border-stone-300 dark:border-zinc-600 shrink-0">
+                  <span style={{ backgroundColor: activeBoardPalette.light }} />
+                  <span style={{ backgroundColor: activeBoardPalette.dark }} />
+                  <span style={{ backgroundColor: activeBoardPalette.dark }} />
+                  <span style={{ backgroundColor: activeBoardPalette.light }} />
+                </span>
+                Board Color
+              </button>
+            )}
+            {(subTab === 'quick' || subTab === 'variants') && (
+              <button
+                type="button"
+                onClick={() => setFullScreenGame(true)}
+                className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-stone-50 dark:hover:bg-zinc-800 text-stone-800 dark:text-zinc-200 font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Expand className="w-3.5 h-3.5 text-emerald-600" />
+                Full Screen
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

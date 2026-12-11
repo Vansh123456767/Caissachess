@@ -104,8 +104,8 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
     <div
       className={`fixed inset-0 z-[100] flex flex-col w-full h-full select-none transition-opacity duration-300 ${
         isDark
-          ? 'bg-zinc-950 text-zinc-100'
-          : 'bg-stone-50 text-stone-900'
+          ? 'bg-[#302e2b] text-zinc-100'
+          : 'bg-[#efeeea] text-stone-900'
       } ${fadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
       aria-label="Starting Caissa"
     >
@@ -113,7 +113,7 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
       <div className="h-1/2 w-full flex flex-col items-center justify-end pb-7 sm:pb-9 px-6">
         <h1
           className={`font-display text-5xl sm:text-6xl font-bold tracking-tight ${
-            isDark ? 'text-zinc-100' : 'text-stone-900'
+            isDark ? 'text-white' : 'text-stone-900'
           }`}
         >
           Caissa

@@ -12,7 +12,7 @@ interface MaterialStripProps {
 export const MaterialStrip: React.FC<MaterialStripProps> = ({
   state,
   side,
-  pieceSet = 'classic',
+  pieceSet = 'nature',
 }) => {
   const summary = useMemo(() => computeMaterialSummary(state), [state]);
   const captured = side === 'w' ? summary.capturedByWhite : summary.capturedByBlack;

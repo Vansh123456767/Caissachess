@@ -22,6 +22,13 @@
   }
 }
 
+html.dark.theme-chesscom {
+  --color-zinc-950: #302e2b;
+  --color-zinc-900: #262421;
+  --color-zinc-800: #3d3a36;
+  --color-zinc-700: #4d4944;
+}
+
 /* Custom subtle scrollbars for move lists & drawers */
 .thin-scroll::-webkit-scrollbar {
   width: 6px;

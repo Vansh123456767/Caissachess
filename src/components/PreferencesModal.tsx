@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   BgThemeId,
   BoardBorderId,
@@ -10,11 +10,24 @@ import {
   UserPreferences,
 } from '../types/chess';
 import { LANGUAGES } from '../catalog/i18n';
-import { BOARD_THEMES } from './ChessBoard';
+import { BOARD_THEMES, useResolvedBoardPalette } from './ChessBoard';
 import { ChessPiece } from './ChessPiece';
+import { HsvColorPicker } from './HsvColorPicker';
 import { soundFX, stopSpeech } from '../utils/sound';
 import { AudioVisualizer } from './AudioVisualizer';
-import { Lock, Mic, MicOff, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Lock,
+  Mic,
+  MicOff,
+  Moon,
+  Palette,
+  RotateCcw,
+  Sun,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 
 interface PreferencesModalProps {
   open: boolean;
@@ -26,6 +39,7 @@ interface PreferencesModalProps {
 }
 
 const PIECE_SETS: { id: PieceSetId; label: string; shopId?: string }[] = [
+  { id: 'nature', label: 'Nature Woodland' },
   { id: 'classic', label: 'Classic Staunton' },
   { id: 'neo', label: 'Neo Slate' },
   { id: 'alpha', label: 'Warm Alpha' },
@@ -37,6 +51,7 @@ const PIECE_SETS: { id: PieceSetId; label: string; shopId?: string }[] = [
 ];
 
 const BG_THEMES: { id: BgThemeId; label: string }[] = [
+  { id: 'chesscom', label: 'Chess.com Charcoal' },
   { id: 'clean', label: 'Clean Studio' },
   { id: 'warm-linen', label: 'Warm Linen' },
   { id: 'obsidian-grid', label: 'Subtle Grid' },
@@ -51,19 +66,31 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   unlockedCosmetics = [],
   onOpenEcosystem,
 }) => {
+  const [boardColorQuery, setBoardColorQuery] = useState('');
+  const [customPickerOpen, setCustomPickerOpen] = useState(false);
+  const [customTargetSq, setCustomTargetSq] = useState<'light' | 'dark'>('dark');
+  const resolvedBoardPalette = useResolvedBoardPalette(prefs.boardTheme, prefs.customBoardColors);
+
   if (!open) return null;
 
   const update = (patch: Partial<UserPreferences>) => {
     onChange({ ...prefs, ...patch });
   };
 
+  const allBoardThemeIds = Object.keys(BOARD_THEMES) as BoardThemeId[];
+  const filteredBoardThemeIds = boardColorQuery.trim()
+    ? allBoardThemeIds.filter((id) =>
+        BOARD_THEMES[id].name.toLowerCase().includes(boardColorQuery.trim().toLowerCase())
+      )
+    : allBoardThemeIds;
+
   return (
-    <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto thin-scroll bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-6 space-y-6 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-stone-200 dark:border-zinc-800 pb-3">
+    <div className="fixed inset-0 z-50 bg-zinc-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto thin-scroll bg-white dark:bg-[#262421] border border-stone-200 dark:border-[#3d3a36] rounded-xl p-6 space-y-6 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-stone-200 dark:border-[#3d3a36] pb-3">
           <div>
             <h2 className="text-lg font-bold text-stone-900 dark:text-zinc-100">
-              Appearance, Board & Language
+              Settings — Appearance, Board Color &amp; Language
             </h2>
             <p className="text-xs text-stone-500 dark:text-zinc-400">
               All preferences are stored locally in your browser. Zero tracking.
@@ -125,37 +152,157 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
           </div>
         </div>
 
-        {/* Custom Board Themes */}
-        <div>
-          <label className="block text-xs font-semibold text-stone-700 dark:text-zinc-300 mb-2">
-            Board Theme
-          </label>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            {(Object.keys(BOARD_THEMES) as BoardThemeId[]).map((id) => {
+        {/* Board Color (Custom Color Picker + All Chess.com Board Colors) */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 dark:text-zinc-200">
+                Board Color ({allBoardThemeIds.length} Chess.com Themes &amp; Custom)
+              </label>
+              <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+                Active: {resolvedBoardPalette.isCustom ? `Custom (${resolvedBoardPalette.light} / ${resolvedBoardPalette.dark})` : resolvedBoardPalette.name}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCustomPickerOpen((prev) => !prev)}
+                className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  customPickerOpen || resolvedBoardPalette.isCustom
+                    ? 'border-[#81b64c] bg-[#81b64c]/15 text-emerald-700 dark:text-[#a6d672]'
+                    : 'border-stone-200 dark:border-[#3d3a36] bg-stone-50 dark:bg-[#1e1c1a] text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-[#34312d]'
+                }`}
+              >
+                <Palette className="w-3.5 h-3.5" />
+                Custom Picker
+              </button>
+              <input
+                type="search"
+                value={boardColorQuery}
+                onChange={(e) => setBoardColorQuery(e.target.value)}
+                placeholder="Search board colors..."
+                aria-label="Search board colors"
+                className="w-40 sm:w-48 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-[#3d3a36] bg-stone-50 dark:bg-[#1e1c1a] text-xs text-stone-900 dark:text-zinc-100 placeholder:text-stone-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+          </div>
+
+          {(customPickerOpen || resolvedBoardPalette.isCustom) && (
+            <div className="p-3.5 rounded-xl border border-stone-200 dark:border-[#3d3a36] bg-stone-50/70 dark:bg-[#1e1c1a]/70 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCustomTargetSq('light')}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-2 cursor-pointer ${
+                      customTargetSq === 'light'
+                        ? 'border-[#81b64c] bg-[#81b64c]/15 text-stone-900 dark:text-zinc-100'
+                        : 'border-stone-200 dark:border-[#3d3a36] bg-white dark:bg-[#262421] text-stone-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    <span
+                      className="w-4 h-4 rounded-xs border border-stone-300 dark:border-zinc-600"
+                      style={{ backgroundColor: resolvedBoardPalette.light }}
+                    />
+                    Light ({resolvedBoardPalette.light})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomTargetSq('dark')}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-2 cursor-pointer ${
+                      customTargetSq === 'dark'
+                        ? 'border-[#81b64c] bg-[#81b64c]/15 text-stone-900 dark:text-zinc-100'
+                        : 'border-stone-200 dark:border-[#3d3a36] bg-white dark:bg-[#262421] text-stone-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    <span
+                      className="w-4 h-4 rounded-xs border border-stone-300 dark:border-zinc-600"
+                      style={{ backgroundColor: resolvedBoardPalette.dark }}
+                    />
+                    Dark ({resolvedBoardPalette.dark})
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      update({
+                        customBoardColors: {
+                          light: resolvedBoardPalette.dark,
+                          dark: resolvedBoardPalette.light,
+                        },
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-[#3d3a36] bg-white dark:bg-[#262421] text-xs font-medium text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-[#34312d] flex items-center gap-1 cursor-pointer"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    Swap
+                  </button>
+                  {resolvedBoardPalette.isCustom && (
+                    <button
+                      type="button"
+                      onClick={() => update({ customBoardColors: null })}
+                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-[#3d3a36] bg-white dark:bg-[#262421] text-xs font-medium text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-[#34312d] flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <HsvColorPicker
+                value={
+                  customTargetSq === 'light'
+                    ? resolvedBoardPalette.light
+                    : resolvedBoardPalette.dark
+                }
+                onChange={(nextHex) =>
+                  update({
+                    customBoardColors: {
+                      light: customTargetSq === 'light' ? nextHex : resolvedBoardPalette.light,
+                      dark: customTargetSq === 'dark' ? nextHex : resolvedBoardPalette.dark,
+                    },
+                  })
+                }
+                ariaLabelPrefix={customTargetSq === 'light' ? 'Light square' : 'Dark square'}
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-64 overflow-y-auto thin-scroll pr-1">
+            {filteredBoardThemeIds.map((id) => {
               const bt = BOARD_THEMES[id];
+              const isSelected = !resolvedBoardPalette.isCustom && prefs.boardTheme === id;
               return (
                 <button
                   key={id}
                   type="button"
-                  onClick={() => update({ boardTheme: id })}
-                  className={`p-2.5 rounded-lg border text-left flex items-center gap-2.5 transition-colors ${
-                    prefs.boardTheme === id
-                      ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30'
-                      : 'border-stone-200 dark:border-zinc-800 hover:bg-stone-50 dark:hover:bg-zinc-800'
+                  onClick={() => update({ boardTheme: id, customBoardColors: null })}
+                  className={`p-2 rounded-lg border text-left flex items-center gap-2 transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-[#81b64c] bg-[#81b64c]/15 dark:bg-[#81b64c]/20'
+                      : 'border-stone-200 dark:border-[#3d3a36] hover:bg-stone-50 dark:hover:bg-[#34312d]'
                   }`}
                 >
-                  <div className="w-8 h-8 rounded overflow-hidden grid grid-cols-2 grid-rows-2 border border-stone-300 shrink-0">
+                  <div className="w-7 h-7 rounded overflow-hidden grid grid-cols-2 grid-rows-2 border border-stone-300 dark:border-zinc-600 shrink-0">
                     <div style={{ backgroundColor: bt.light }} />
                     <div style={{ backgroundColor: bt.dark }} />
                     <div style={{ backgroundColor: bt.dark }} />
                     <div style={{ backgroundColor: bt.light }} />
                   </div>
-                  <span className="text-xs font-medium text-stone-800 dark:text-zinc-200">
+                  <span className="text-xs font-medium text-stone-800 dark:text-zinc-200 truncate">
                     {bt.name}
                   </span>
                 </button>
               );
             })}
+            {filteredBoardThemeIds.length === 0 && (
+              <div className="col-span-full py-4 text-center text-xs text-stone-500 dark:text-zinc-400">
+                No board colors match &ldquo;{boardColorQuery}&rdquo;.
+              </div>
+            )}
           </div>
         </div>
 
@@ -245,10 +392,10 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                   key={bg.id}
                   type="button"
                   onClick={() => update({ bgTheme: bg.id })}
-                  className={`py-2 px-3 rounded-lg border text-xs font-medium ${
+                  className={`py-2 px-3 rounded-lg border text-xs font-medium cursor-pointer ${
                     prefs.bgTheme === bg.id
-                      ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
-                      : 'border-stone-200 dark:border-zinc-800'
+                      ? 'border-[#81b64c] bg-[#81b64c]/15 dark:bg-[#81b64c]/20 text-emerald-700 dark:text-[#a6d672]'
+                      : 'border-stone-200 dark:border-[#3d3a36] hover:bg-stone-50 dark:hover:bg-[#34312d]'
                   }`}
                 >
                   {bg.label}

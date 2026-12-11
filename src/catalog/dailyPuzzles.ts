@@ -1,4 +1,4 @@
-import type { Puzzle } from '../types/chess';
+import type { Puzzle } from '../types/chess.ts';
 
 export interface DailyPuzzleEntry extends Puzzle {
   story: string;
