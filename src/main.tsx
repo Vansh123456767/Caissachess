@@ -66,6 +66,35 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, BoundaryState>
   }
 }
 
+if (typeof window !== 'undefined' && 'caches' in window) {
+  window.caches.delete('caissa-pages-cache').catch(() => {});
+}
+
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (refreshing) return;
+    try {
+      if (sessionStorage.getItem('caissa_sw_reloaded_v5')) return;
+      sessionStorage.setItem('caissa_sw_reloaded_v5', '1');
+    } catch {
+      // ignore
+    }
+    refreshing = true;
+    window.location.reload();
+  });
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => {
+        regs.forEach((reg) => {
+          reg.update().catch(() => {});
+        });
+      })
+      .catch(() => {});
+  });
+}
+
 createRoot(document.getElementById('root')!).render(
   <AppErrorBoundary>
     <App />
