@@ -96,24 +96,29 @@ export default defineConfig(() => {
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
-          const docsDir = path.resolve(__dirname, 'docs');
-          if (fs.existsSync(distDir) && fs.existsSync(docsDir)) {
-            for (const entry of fs.readdirSync(docsDir)) {
-              if (entry === 'CNAME') continue;
-              fs.rmSync(path.resolve(docsDir, entry), {recursive: true, force: true});
+        enforce: 'post',
+        closeBundle: {
+          order: 'post',
+          sequential: true,
+          handler(error?: Error): void {
+            if (error) {
+              return;
             }
-            fs.cpSync(distDir, docsDir, {recursive: true, force: true});
-          }
+            const distDir = path.resolve(__dirname, 'dist');
+            const srcAssets = path.resolve(__dirname, 'src/assets');
+            const distAssets = path.resolve(distDir, 'src/assets');
+            if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
+              fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            }
+            const docsDir = path.resolve(__dirname, 'docs');
+            if (fs.existsSync(distDir) && fs.existsSync(docsDir)) {
+              for (const entry of fs.readdirSync(docsDir)) {
+                if (entry === 'CNAME') continue;
+                fs.rmSync(path.resolve(docsDir, entry), {recursive: true, force: true});
+              }
+              fs.cpSync(distDir, docsDir, {recursive: true, force: true});
+            }
+          },
         },
       },
     ],
