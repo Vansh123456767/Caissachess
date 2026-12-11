@@ -2911,7 +2911,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           <div className="p-6 rounded-xl border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center space-y-2 text-xs text-stone-500 dark:text-zinc-400">
             <Shield className="w-6 h-6 text-emerald-600 mx-auto" />
             <div className="text-sm font-bold text-stone-900 dark:text-zinc-100">Kid Mode Active</div>
-            <p>Direct messaging and friend chats are hidden while Kid Mode is enabled in Preferences.</p>
+            <p>Direct messaging and friend chats are hidden while Kid Mode is enabled in Settings.</p>
           </div>
         ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
