@@ -122,9 +122,6 @@ export function isLocalAuthToken(token?: string | null): boolean {
 }
 
 export function isStaticHostAuthResponse(resp: Response, rawText: string): boolean {
-  if (resp.status !== 404 && resp.status !== 405 && resp.status !== 501) {
-    return false;
-  }
   const ct = (resp.headers.get('content-type') || '').toLowerCase();
   if (ct.includes('application/json')) {
     return false;
@@ -133,7 +130,13 @@ export function isStaticHostAuthResponse(resp: Response, rawText: string): boole
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     return false;
   }
-  return true;
+  if (resp.status === 403 || resp.status === 404 || resp.status === 405 || resp.status === 501) {
+    return true;
+  }
+  if (resp.ok && (ct.includes('text/html') || /^<!doctype\s+html|^<html/i.test(trimmed))) {
+    return true;
+  }
+  return false;
 }
 
 export function saveLocalSession(token: string, user: AuthUser): void {
