@@ -44,6 +44,11 @@ import { StartupSplash } from './components/StartupSplash';
 import { BoardPaletteContext, useResolvedBoardPalette } from './components/ChessBoard';
 import { BoardColorChangerModal } from './components/BoardColorChangerModal';
 import {
+  clearLocalSession,
+  isLocalAuthToken,
+  loadLocalSession,
+} from './utils/localAuth';
+import {
   DEFAULT_GLICKO2_ENTRY,
   classifyRatingCategory,
   updateGlicko2Rating,
@@ -418,9 +423,9 @@ export default function App() {
     fen: string;
   } | null>(null);
 
-  // Server-verified session held strictly in React state (never localStorage)
-  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
-  const [authToken, setAuthToken] = useState<string | null>(null);
+  // Server-verified session held strictly in React state (local-only fallback only on static hosts)
+  const [authUser, setAuthUser] = useState<AuthUser | null>(() => loadLocalSession()?.user ?? null);
+  const [authToken, setAuthToken] = useState<string | null>(() => loadLocalSession()?.token ?? null);
   const [visitorId] = useState<string>(() => {
     const VISITOR_KEY = 'caissa_visitor_id_v1';
     try {
@@ -614,6 +619,10 @@ export default function App() {
     setPrefs((prev) => ({ ...prev, username: user.username }));
     if (user.plan) setPlanTier(user.plan);
     if (user.quota) setDailyUsage(normalizeQuotaUsage(user.quota));
+    if (isLocalAuthToken(token)) {
+      setPaymentReceipts(loadGuestReceipts());
+      return;
+    }
     fetch('/api/payments/history', {
       headers: { Authorization: `Bearer ${token}` },
     })
@@ -630,6 +639,7 @@ export default function App() {
 
   const handleLogout = async () => {
     const token = authToken;
+    clearLocalSession();
     setAuthToken(null);
     setAuthUser(null);
     if (adminToken) {
@@ -651,7 +661,7 @@ export default function App() {
     setPlanTier(guest.plan);
     setDailyUsage(guest.usage);
     setPaymentReceipts(loadGuestReceipts());
-    if (token) {
+    if (token && !isLocalAuthToken(token)) {
       try {
         await fetch('/api/auth/logout', {
           method: 'POST',
@@ -664,7 +674,7 @@ export default function App() {
   };
 
   const handleDowngradeToFree = async (): Promise<{ ok: boolean; error?: string }> => {
-    if (authToken) {
+    if (authToken && !isLocalAuthToken(authToken)) {
       try {
         const resp = await fetch('/api/account/plan', {
           method: 'POST',
@@ -1123,7 +1133,7 @@ export default function App() {
   }, [prefs]);
 
   useEffect(() => {
-    if (!authToken) return;
+    if (!authToken || isLocalAuthToken(authToken)) return;
     fetch('/api/account/bot', {
       method: 'POST',
       headers: {

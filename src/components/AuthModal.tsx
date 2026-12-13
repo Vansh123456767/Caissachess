@@ -14,6 +14,12 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import {
+  isLocalAuthToken,
+  isStaticHostAuthResponse,
+  loginLocalAccount,
+  registerLocalAccount,
+} from '../utils/localAuth';
 
 interface AuthModalProps {
   open: boolean;
@@ -90,6 +96,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   initialMode = 'login',
   onClose,
   authUser,
+  authToken,
   onAuthSuccess,
   onLogout,
   planTier = 'free',
@@ -174,6 +181,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     setSubmitting(true);
+    const runLocalFallback = async () => {
+      const localRes =
+        mode === 'register'
+          ? await registerLocalAccount(
+              trimmedUser,
+              rawPassInput,
+              claimGuestProgress ? guestStatsSummary?.blitzRating : undefined
+            )
+          : await loginLocalAccount(trimmedUser, rawPassInput);
+      if (!localRes.ok) {
+        setError(localRes.error);
+        return;
+      }
+      setPassword('');
+      setConfirmPassword('');
+      onAuthSuccess(localRes.token, localRes.user);
+      onClose();
+    };
+
     try {
       const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
       const payload: Record<string, unknown> = {
@@ -192,6 +218,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         body: JSON.stringify(payload),
       });
       const rawText = await resp.text();
+      if (isStaticHostAuthResponse(resp, rawText)) {
+        await runLocalFallback();
+        return;
+      }
       let data: { token?: string; user?: AuthUser; error?: string } = {};
       try {
         data = rawText ? (JSON.parse(rawText) as { token?: string; user?: AuthUser; error?: string }) : {};
@@ -213,7 +243,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       onAuthSuccess(data.token, data.user);
       onClose();
     } catch {
-      setError('Unable to reach server. Please check your connection.');
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      const isStaticOrOffline =
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        (host !== '' &&
+          host !== 'localhost' &&
+          host !== '127.0.0.1' &&
+          !host.endsWith('.run.app'));
+      if (isStaticOrOffline) {
+        await runLocalFallback();
+      } else {
+        setError('Unable to reach server. Please check your connection.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -262,7 +303,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <div className="flex items-start gap-2 text-xs text-stone-600 dark:text-zinc-400">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
               <span>
-                Signed in with a verified server session. Custom tournaments you create are saved under your username.
+                {isLocalAuthToken(authToken)
+                  ? 'Signed in with a local browser account on this device.'
+                  : 'Signed in with a verified server session. Custom tournaments you create are saved under your username.'}
               </span>
             </div>
 
