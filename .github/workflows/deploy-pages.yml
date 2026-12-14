@@ -28,7 +28,7 @@ jobs:
           node-version: '22'
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Build production app
         run: npm run build
@@ -37,6 +37,8 @@ jobs:
         run: |
           if [ -f docs/CNAME ]; then
             cp docs/CNAME dist/CNAME
+          else
+            echo "caissachessstudio.in" > dist/CNAME
           fi
 
       - name: Setup Pages
