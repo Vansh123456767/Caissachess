@@ -101,7 +101,10 @@ interface PlayViewProps {
     gameActive: boolean;
     opponentLabel?: string | null;
   }) => void;
-  onGameCompleted: (record: GameRecord, meta?: { isWild?: boolean; bossId?: string }) => void;
+  onGameCompleted: (
+    record: GameRecord,
+    meta?: { isWild?: boolean; bossId?: string; skipRatingUpdate?: boolean }
+  ) => void;
   onArcadeReward?: (xp: number, coins: number, label: string) => void;
   onApplyRatingDelta?: (category: RatingCategory, delta: number) => void;
   onSendToAnalysis: (pgnOrFen: {
@@ -473,6 +476,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   ) => {
     setGameResult(res);
     if (res.status === 'aborted') {
+      setLastEloDelta(null);
       soundFX.move();
       return;
     }
@@ -481,7 +485,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
     else if (opponentMode === 'ai' && res.winner !== userColor) soundFX.defeat();
     else soundFX.victory();
 
-    if (finalMoves.length === 0) return;
+    if (finalMoves.length === 0) {
+      setLastEloDelta(null);
+      return;
+    }
 
     const aiElo = 750 + skillLevel * 200;
     let delta: number | null = null;
@@ -491,6 +498,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
       delta = Math.round(24 * (score - expected));
       setLastEloDelta(delta);
       onApplyRatingDelta?.(activeRatingCategory, delta);
+    } else {
+      setLastEloDelta(null);
     }
 
     const pgnResult = res.winner === 'w' ? '1-0' : res.winner === 'b' ? '0-1' : '1/2-1/2';
@@ -540,7 +549,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
         colors: ['#10b981', '#f59e0b', '#fbbf24', '#38bdf8', '#a855f7'],
       });
     }
-    onGameCompleted(record, { isWild: hasWild, bossId: activeBossId || undefined });
+    onGameCompleted(record, {
+      isWild: hasWild,
+      bossId: activeBossId || undefined,
+      skipRatingUpdate: delta !== null,
+    });
     setSavedNotice(true);
     const rematchPolicy = prefs.autoRematch || 'manual';
     if (
@@ -1387,6 +1400,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         <LiveMultiplayerBoard
           prefs={prefs}
           games={games}
+          userRatings={userRatings}
           authUser={authUser}
           authToken={authToken}
           userElo={currentUserElo}
@@ -1396,6 +1410,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           onActiveRoomChange={setActiveLiveRoomInfo}
           onGameCompleted={(rec) => onGameCompleted(rec)}
           onPredictionWin={(coins, label) => onArcadeReward?.(15, coins, label)}
+          onSendToAnalysis={onSendToAnalysis}
         />
       )}
 
@@ -1602,6 +1617,56 @@ export const PlayView: React.FC<PlayViewProps> = ({
               gameActive={gameActive}
               isFinished={Boolean(gameResult)}
               resultSummary={gameResult ? gameResult.reason : null}
+              matchOutcome={
+                !gameResult
+                  ? null
+                  : gameResult.status === 'aborted'
+                  ? 'aborted'
+                  : gameResult.winner === 'draw'
+                  ? 'draw'
+                  : opponentMode === 'local'
+                  ? 'finished'
+                  : gameResult.winner === userColor
+                  ? 'win'
+                  : 'loss'
+              }
+              eloSummary={
+                gameResult
+                  ? {
+                      delta: lastEloDelta,
+                      currentElo: currentUserElo,
+                      categoryLabel: activeRatingCategory.toUpperCase(),
+                      note:
+                        gameResult.status === 'aborted'
+                          ? 'Aborted · No ELO change'
+                          : opponentMode === 'local'
+                          ? 'Local 2P · Unrated'
+                          : !isRated
+                          ? 'Casual · No ELO change'
+                          : timeControl.baseSeconds === 0
+                          ? 'Unlimited · Unrated'
+                          : handicap !== 'none'
+                          ? 'Handicap · Unrated'
+                          : moves.length === 0
+                          ? 'No moves · No ELO change'
+                          : undefined,
+                    }
+                  : null
+              }
+              onAnalyzeGame={
+                gameResult
+                  ? () => {
+                      setFullScreenGame(false);
+                      onSendToAnalysis({
+                        fen: initialFenRef.current,
+                        moves,
+                        fens,
+                        moveTimesMs,
+                        variant: boardState.variant,
+                      });
+                    }
+                  : undefined
+              }
               topPlayer={buildFullscreenPlayerInfo(topSide)}
               bottomPlayer={buildFullscreenPlayerInfo(bottomSide)}
               displayedState={displayedState}

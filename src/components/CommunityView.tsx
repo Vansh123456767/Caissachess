@@ -32,12 +32,6 @@ import {
   INITIAL_FRIENDS,
   INITIAL_TEAMS,
 } from '../catalog/puzzlesAndLessons';
-import {
-  DAILY_ALL_GOALS_BONUS_XP,
-  getLevelFromXp,
-  loadProgressionState,
-  type ProgressionState,
-} from '../catalog/progression';
 import { ChessBoard } from './ChessBoard';
 import { EvalBar } from './EvalBar';
 import { isBotAccount } from '../utils/botFilter';
@@ -54,7 +48,6 @@ import {
   Download,
   ExternalLink,
   Flame,
-  Gift,
   Globe,
   GraduationCap,
   Grid,
@@ -62,7 +55,6 @@ import {
   Microscope,
   Newspaper,
   Plus,
-  Puzzle as PuzzleIcon,
   Radio,
   RefreshCw,
   Search,
@@ -71,7 +63,6 @@ import {
   Sparkles,
   Star,
   Swords,
-  Target,
   ThumbsUp,
   Trophy,
   Tv,
@@ -86,9 +77,6 @@ interface CommunityViewProps {
   visitorId?: string;
   games?: GameRecord[];
   userRatings?: UserRatings;
-  progression?: ProgressionState;
-  onNavigateGoal?: (questId: string) => void;
-  onOpenRewards?: () => void;
   onChallengeStart: (variant: ChessVariant) => void;
   onSpectateLiveRoom?: (roomId: string) => void;
   onSendToAnalysis: (payload: { moves: Move[]; fens: string[]; variant: ChessVariant }) => void;
@@ -96,7 +84,6 @@ interface CommunityViewProps {
 
 type CommSubTab =
   | 'tv'
-  | 'goals'
   | 'streamers'
   | 'broadcasts'
   | 'players'
@@ -391,48 +378,12 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   visitorId = '',
   games = [],
   userRatings,
-  progression,
-  onNavigateGoal,
-  onOpenRewards,
   onChallengeStart,
   onSpectateLiveRoom,
   onSendToAnalysis,
 }) => {
   const effectiveUsername = authUser ? authUser.username : 'Anonymous';
   const [subTab, setSubTab] = useState<CommSubTab>('tv');
-
-  const resolvedProgression = useMemo(
-    () => progression || loadProgressionState(),
-    [progression]
-  );
-
-  const dailyGoalStats = useMemo(() => {
-    const quests = resolvedProgression.quests || [];
-    const totalCount = quests.length;
-    const completedCount = quests.filter((q) => q.claimed || q.progress >= q.target).length;
-    const totalUnits = quests.reduce((sum, q) => sum + Math.max(1, q.target), 0);
-    const doneUnits = quests.reduce((sum, q) => sum + Math.min(q.target, q.progress), 0);
-    const overallPct =
-      totalUnits > 0 ? Math.min(100, Math.round((doneUnits / totalUnits) * 100)) : 0;
-    const bonusUnlocked =
-      totalCount > 0 &&
-      completedCount === totalCount &&
-      resolvedProgression.dailyBonusClaimedDate === resolvedProgression.questsDate;
-    const { level, intoLevel, needed } = getLevelFromXp(resolvedProgression.xp);
-    const levelPct = Math.min(100, Math.round((intoLevel / Math.max(1, needed)) * 100));
-
-    return {
-      quests,
-      totalCount,
-      completedCount,
-      overallPct,
-      bonusUnlocked,
-      level,
-      intoLevel,
-      needed,
-      levelPct,
-    };
-  }, [resolvedProgression]);
 
   // ==================== LIVE TV & LIVE HUMAN ROOMS STATE ====================
   const [liveRooms, setLiveRooms] = useState<LiveGameSummary[]>([]);
@@ -1204,7 +1155,6 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         <div className="flex items-center gap-1 p-1 bg-stone-100 dark:bg-zinc-900 rounded-lg overflow-x-auto">
           {([
             ['tv', 'Live TV', Tv],
-            ['goals', 'Daily Goals', Target],
             ['streamers', 'Streamers', Radio],
             ['broadcasts', 'Broadcasts', Globe],
             ['players', 'Players & Ranks', Award],
@@ -1229,322 +1179,6 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           ))}
         </div>
       </div>
-
-      {/* ==================== COMMUNITY DAILY GOALS VISUALIZATION ==================== */}
-      <section
-        aria-label="Community Daily Goals Visualization"
-        className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-5 space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2 flex-wrap">
-              <Target className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <h2 className="text-sm font-bold text-stone-900 dark:text-zinc-100">
-                Daily Goals &amp; Milestone Progress
-              </h2>
-              <span className="font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                {dailyGoalStats.completedCount}/{dailyGoalStats.totalCount} Milestones · {dailyGoalStats.overallPct}%
-              </span>
-            </div>
-            <p className="text-xs text-stone-500 dark:text-zinc-400">
-              {dailyGoalStats.bonusUnlocked
-                ? `All daily milestones complete for ${resolvedProgression.questsDate}! +${DAILY_ALL_GOALS_BONUS_XP} Bonus XP claimed.`
-                : `Finish all ${dailyGoalStats.totalCount} community milestones today to earn +${DAILY_ALL_GOALS_BONUS_XP} Bonus XP & Streak Shields.`}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="px-2.5 py-1 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800 text-xs font-mono flex items-center gap-2">
-              <span className="font-bold text-stone-900 dark:text-zinc-100">
-                Lv.{dailyGoalStats.level}
-              </span>
-              <span className="text-amber-600 dark:text-amber-400 flex items-center gap-1">
-                <Coins className="w-3.5 h-3.5" />
-                {resolvedProgression.coins}
-              </span>
-            </div>
-            {subTab !== 'goals' && (
-              <button
-                type="button"
-                onClick={() => setSubTab('goals')}
-                className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 hover:bg-stone-50 dark:hover:bg-zinc-800 text-xs font-semibold text-stone-700 dark:text-zinc-200 cursor-pointer"
-              >
-                Detailed View
-              </button>
-            )}
-            {onOpenRewards && (
-              <button
-                type="button"
-                onClick={onOpenRewards}
-                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Trophy className="w-3.5 h-3.5" />
-                Rewards
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Overall Daily Milestone Completion Bar */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] font-mono text-stone-500 dark:text-zinc-400">
-            <span>Overall Daily Completion</span>
-            <span className="font-semibold text-stone-800 dark:text-zinc-200">
-              {dailyGoalStats.overallPct}% ({dailyGoalStats.completedCount} of {dailyGoalStats.totalCount} complete)
-            </span>
-          </div>
-          <div
-            className="h-2.5 w-full rounded-full bg-stone-100 dark:bg-zinc-800 overflow-hidden flex border border-stone-200/80 dark:border-zinc-700/80"
-            role="progressbar"
-            aria-valuenow={dailyGoalStats.overallPct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label="Overall Daily Goals Progress"
-          >
-            <div
-              className="h-full bg-gradient-to-r from-emerald-600 to-teal-500 transition-all duration-500"
-              style={{ width: `${dailyGoalStats.overallPct}%` }}
-            />
-          </div>
-        </div>
-
-        {/* Visual Milestone Bars Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {dailyGoalStats.quests.map((q) => {
-            const pct = Math.min(100, Math.round((q.progress / Math.max(1, q.target)) * 100));
-            const done = q.claimed || q.progress >= q.target;
-            const actionLabel =
-              q.id === 'q-puzzles'
-                ? 'Solve'
-                : q.id === 'q-analyze'
-                ? 'Analyze'
-                : 'Play';
-
-            return (
-              <div
-                key={q.id}
-                className={`rounded-lg border p-3.5 space-y-2.5 transition-colors ${
-                  done
-                    ? 'border-emerald-500/60 bg-emerald-50/50 dark:bg-emerald-950/25'
-                    : 'border-stone-200 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-950/70'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {done ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    ) : q.id === 'q-puzzles' ? (
-                      <PuzzleIcon className="w-4 h-4 text-amber-500 shrink-0" />
-                    ) : q.id === 'q-analyze' ? (
-                      <Microscope className="w-4 h-4 text-sky-500 shrink-0" />
-                    ) : (
-                      <Swords className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    )}
-                    <span className="text-xs font-bold text-stone-900 dark:text-zinc-100 truncate">
-                      {q.title}
-                    </span>
-                  </div>
-                  <span className="font-mono text-[11px] font-bold text-stone-700 dark:text-zinc-300 shrink-0 tabular-nums">
-                    {q.progress}/{q.target}
-                  </span>
-                </div>
-
-                <div className="space-y-1">
-                  <div
-                    className="h-2 w-full rounded-full bg-stone-200 dark:bg-zinc-800 overflow-hidden"
-                    role="progressbar"
-                    aria-valuenow={pct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label={`${q.title}: ${pct}%`}
-                  >
-                    <div
-                      className={`h-full transition-all duration-500 ${
-                        done
-                          ? 'bg-emerald-500'
-                          : pct > 0
-                          ? 'bg-emerald-600'
-                          : 'bg-stone-300 dark:bg-zinc-700'
-                      }`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-mono text-emerald-700 dark:text-emerald-400 font-semibold">
-                      {done ? `Completed (+${q.xpReward} XP)` : `+${q.xpReward} XP · ${pct}%`}
-                    </span>
-                    {!done && onNavigateGoal ? (
-                      <button
-                        type="button"
-                        onClick={() => onNavigateGoal(q.id)}
-                        className="font-semibold text-stone-700 dark:text-zinc-200 hover:text-emerald-600 dark:hover:text-emerald-400 underline underline-offset-2 cursor-pointer"
-                      >
-                        {actionLabel}
-                      </button>
-                    ) : q.shieldReward > 0 ? (
-                      <span className="font-mono text-amber-600 dark:text-amber-400 flex items-center gap-0.5">
-                        <Shield className="w-3 h-3" />+{q.shieldReward}
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* ==================== EXPANDED DAILY GOALS TAB ==================== */}
-      {subTab === 'goals' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-8 bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-5 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 dark:border-zinc-800 pb-3">
-              <div>
-                <h3 className="text-base font-bold text-stone-900 dark:text-zinc-100 flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  Daily Milestone Breakdown ({resolvedProgression.questsDate})
-                </h3>
-                <p className="text-xs text-stone-500 dark:text-zinc-400 mt-0.5">
-                  Every game played, puzzle solved, and game analyzed updates these milestone bars in real time.
-                </p>
-              </div>
-              <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                {dailyGoalStats.overallPct}% Complete
-              </span>
-            </div>
-
-            <div className="space-y-4">
-              {dailyGoalStats.quests.map((q) => {
-                const pct = Math.min(100, Math.round((q.progress / Math.max(1, q.target)) * 100));
-                const done = q.claimed || q.progress >= q.target;
-                return (
-                  <div
-                    key={q.id}
-                    className="p-4 rounded-xl border border-stone-200 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-950/70 space-y-2.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
-                        {done ? (
-                          <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        ) : (
-                          <Flame className="w-5 h-5 text-amber-500 shrink-0" />
-                        )}
-                        <div>
-                          <div className="text-sm font-bold text-stone-900 dark:text-zinc-100">
-                            {q.title}
-                          </div>
-                          <div className="text-xs text-stone-500 dark:text-zinc-400">
-                            Reward: +{q.xpReward} XP
-                            {q.shieldReward > 0 ? ` · +${q.shieldReward} Streak Shield` : ''}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-mono text-sm font-bold text-stone-900 dark:text-zinc-100 tabular-nums">
-                          {q.progress} / {q.target} ({pct}%)
-                        </span>
-                        {!done && onNavigateGoal && (
-                          <button
-                            type="button"
-                            onClick={() => onNavigateGoal(q.id)}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-                          >
-                            {q.id === 'q-puzzles'
-                              ? 'Open Puzzles'
-                              : q.id === 'q-analyze'
-                              ? 'Open Analysis'
-                              : 'Play Now'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="h-3 w-full rounded-full bg-stone-200 dark:bg-zinc-800 overflow-hidden">
-                      <div
-                        className={`h-full transition-all duration-500 ${
-                          done ? 'bg-emerald-500' : 'bg-gradient-to-r from-emerald-600 to-teal-500'
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="lg:col-span-4 space-y-4">
-            <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-stone-900 dark:text-zinc-100 flex items-center gap-2">
-                  <Award className="w-4 h-4 text-amber-500" />
-                  Player Level &amp; Daily Bonus
-                </h3>
-                <span className="font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                  Lv.{dailyGoalStats.level}
-                </span>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-xs text-stone-500 dark:text-zinc-400 font-mono">
-                  <span>{resolvedProgression.xp} Total XP</span>
-                  <span>
-                    {dailyGoalStats.intoLevel}/{dailyGoalStats.needed} to Lv.{dailyGoalStats.level + 1}
-                  </span>
-                </div>
-                <div className="h-2.5 rounded-full bg-stone-200 dark:bg-zinc-800 overflow-hidden">
-                  <div
-                    className="h-full bg-amber-500 transition-all duration-500"
-                    style={{ width: `${dailyGoalStats.levelPct}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800">
-                  <div className="text-stone-500 dark:text-zinc-400">Games Played</div>
-                  <div className="font-mono text-base font-bold text-stone-900 dark:text-zinc-100 mt-0.5">
-                    {resolvedProgression.gamesPlayed}
-                  </div>
-                </div>
-                <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800">
-                  <div className="text-stone-500 dark:text-zinc-400">Puzzles Solved</div>
-                  <div className="font-mono text-base font-bold text-stone-900 dark:text-zinc-100 mt-0.5">
-                    {resolvedProgression.puzzlesSolved}
-                  </div>
-                </div>
-                <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800">
-                  <div className="text-stone-500 dark:text-zinc-400">Games Won</div>
-                  <div className="font-mono text-base font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                    {resolvedProgression.gamesWon}
-                  </div>
-                </div>
-                <div className="p-3 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-200 dark:border-zinc-800">
-                  <div className="text-stone-500 dark:text-zinc-400">Streak Shields</div>
-                  <div className="font-mono text-base font-bold text-amber-600 dark:text-amber-400 mt-0.5">
-                    {resolvedProgression.streakShields}
-                  </div>
-                </div>
-              </div>
-
-              <div
-                className={`p-3.5 rounded-lg border text-xs flex items-center gap-2.5 ${
-                  dailyGoalStats.bonusUnlocked
-                    ? 'border-amber-400/70 bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
-                    : 'border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-950 text-stone-600 dark:text-zinc-400'
-                }`}
-              >
-                <Gift className="w-4 h-4 text-amber-500 shrink-0" />
-                <span>
-                  {dailyGoalStats.bonusUnlocked
-                    ? `All Goals Bonus Claimed: +${DAILY_ALL_GOALS_BONUS_XP} XP & +100 Coins!`
-                    : `Complete every daily milestone to unlock +${DAILY_ALL_GOALS_BONUS_XP} Bonus XP and +100 Coins.`}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ==================== STREAMERS DIRECTORY ==================== */}
       {subTab === 'streamers' && (

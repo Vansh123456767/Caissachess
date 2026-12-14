@@ -3,9 +3,13 @@ import {
   ArrowLeftRight,
   Flag,
   Handshake,
+  Microscope,
   Minimize2,
+  Minus,
   RotateCcw,
   Swords,
+  TrendingDown,
+  TrendingUp,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -22,6 +26,15 @@ export interface FullscreenPlayerCardInfo {
   roleLabel?: string;
 }
 
+export interface FullscreenEloSummary {
+  delta: number | null;
+  currentElo: number;
+  categoryLabel: string;
+  note?: string;
+}
+
+export type FullscreenMatchOutcome = 'win' | 'loss' | 'draw' | 'aborted' | 'finished';
+
 interface FullscreenGameOverlayProps {
   open: boolean;
   onClose: () => void;
@@ -31,6 +44,9 @@ interface FullscreenGameOverlayProps {
   gameActive: boolean;
   isFinished: boolean;
   resultSummary?: string | null;
+  matchOutcome?: FullscreenMatchOutcome | null;
+  eloSummary?: FullscreenEloSummary | null;
+  onAnalyzeGame?: () => void;
   topPlayer: FullscreenPlayerCardInfo;
   bottomPlayer: FullscreenPlayerCardInfo;
   displayedState: BoardState;
@@ -66,6 +82,9 @@ export const FullscreenGameOverlay: React.FC<FullscreenGameOverlayProps> = ({
   gameActive,
   isFinished,
   resultSummary,
+  matchOutcome = null,
+  eloSummary = null,
+  onAnalyzeGame,
   topPlayer,
   bottomPlayer,
   displayedState,
@@ -348,23 +367,106 @@ export const FullscreenGameOverlay: React.FC<FullscreenGameOverlayProps> = ({
                 )}
               </div>
 
-              {(isFinished || !gameActive) && onStartOrRematch && (
-                <div className="pt-2 space-y-2 border-t border-stone-100 dark:border-zinc-800">
-                  {resultSummary && (
-                    <div className="text-xs font-semibold text-stone-700 dark:text-zinc-300">
-                      {resultSummary}
+              {(isFinished || !gameActive) &&
+                (resultSummary || matchOutcome || eloSummary || onAnalyzeGame || onStartOrRematch) && (
+                  <div className="pt-3 space-y-3 border-t border-stone-200 dark:border-zinc-800">
+                    {(matchOutcome || resultSummary) && (
+                      <div className="space-y-0.5">
+                        {matchOutcome && (
+                          <div
+                            className={`text-sm font-bold ${
+                              matchOutcome === 'win'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : matchOutcome === 'loss'
+                                ? 'text-red-700 dark:text-red-400'
+                                : matchOutcome === 'draw'
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : 'text-stone-900 dark:text-zinc-100'
+                            }`}
+                          >
+                            {matchOutcome === 'win'
+                              ? 'You Won'
+                              : matchOutcome === 'loss'
+                              ? 'You Lost'
+                              : matchOutcome === 'draw'
+                              ? 'Game Drawn'
+                              : matchOutcome === 'aborted'
+                              ? 'Game Aborted'
+                              : 'Match Complete'}
+                          </div>
+                        )}
+                        {resultSummary && (
+                          <div className="text-xs font-medium text-stone-600 dark:text-zinc-400">
+                            {resultSummary}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {isFinished && eloSummary && (
+                      <div className="rounded-lg border border-stone-200 dark:border-zinc-700/80 bg-stone-50 dark:bg-zinc-900/70 px-3 py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
+                            {eloSummary.categoryLabel} ELO
+                          </div>
+                          <div className="text-lg font-bold font-mono tabular-nums text-stone-900 dark:text-zinc-100 leading-tight">
+                            {eloSummary.currentElo}
+                          </div>
+                        </div>
+
+                        {eloSummary.delta !== null && matchOutcome !== 'aborted' ? (
+                          <div
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-mono tabular-nums text-sm font-bold shrink-0 ${
+                              eloSummary.delta > 0
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                : eloSummary.delta < 0
+                                ? 'bg-red-500/15 text-red-700 dark:text-red-400'
+                                : 'bg-stone-200/70 dark:bg-zinc-800 text-stone-700 dark:text-zinc-300'
+                            }`}
+                          >
+                            {eloSummary.delta > 0 ? (
+                              <TrendingUp className="w-4 h-4 shrink-0" />
+                            ) : eloSummary.delta < 0 ? (
+                              <TrendingDown className="w-4 h-4 shrink-0" />
+                            ) : (
+                              <Minus className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {eloSummary.delta > 0 ? `+${eloSummary.delta}` : eloSummary.delta}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] font-medium text-stone-500 dark:text-zinc-400 text-right">
+                            {eloSummary.note || 'No ELO change'}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      {isFinished && onAnalyzeGame && (
+                        <button
+                          type="button"
+                          onClick={onAnalyzeGame}
+                          className="w-full py-2.5 px-4 rounded-lg bg-stone-900 hover:bg-stone-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-900 text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                        >
+                          <Microscope className="w-4 h-4 shrink-0" />
+                          Analyze Game
+                        </button>
+                      )}
+                      {onStartOrRematch && (
+                        <button
+                          type="button"
+                          onClick={onStartOrRematch}
+                          className="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                        >
+                          <Swords className="w-4 h-4 shrink-0" />
+                          {startOrRematchLabel}
+                        </button>
+                      )}
                     </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={onStartOrRematch}
-                    className="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
-                  >
-                    <Swords className="w-4 h-4" />
-                    {startOrRematchLabel}
-                  </button>
-                </div>
-              )}
+                  </div>
+                )}
             </div>
           </div>
         </aside>

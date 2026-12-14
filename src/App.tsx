@@ -35,7 +35,8 @@ import { PreferencesModal } from './components/PreferencesModal';
 import { AuthModal } from './components/AuthModal';
 import { PlansModal } from './components/PlansModal';
 import { ProfileRewardsModal } from './components/ProfileRewardsModal';
-import { DailyGoalsCard } from './components/DailyGoalsCard';
+import { TasksView } from './components/TasksView';
+import { GuideTabView } from './components/GuideTabView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ShareModal, type ShareSessionContext } from './components/ShareModal';
 import { AccountEcosystemModal } from './components/AccountEcosystemModal';
@@ -79,7 +80,14 @@ import {
   X,
 } from 'lucide-react';
 
-type MainTab = 'play' | 'analysis' | 'puzzles' | 'tournaments' | 'community';
+type MainTab =
+  | 'play'
+  | 'analysis'
+  | 'puzzles'
+  | 'tournaments'
+  | 'community'
+  | 'tasks'
+  | 'guide';
 
 const DEFAULT_PREFS: UserPreferences = {
   theme: 'dark',
@@ -383,7 +391,9 @@ export default function App() {
         tabParam === 'analysis' ||
         tabParam === 'puzzles' ||
         tabParam === 'tournaments' ||
-        tabParam === 'community'
+        tabParam === 'community' ||
+        tabParam === 'tasks' ||
+        tabParam === 'guide'
       ) {
         return tabParam;
       }
@@ -1353,6 +1363,10 @@ export default function App() {
           ? 'Tactical Puzzles & Endgames'
           : activeTab === 'community'
           ? 'Community Hub & Live TV'
+          : activeTab === 'tasks'
+          ? 'All Tasks & Milestones'
+          : activeTab === 'guide'
+          ? 'Complete Caissa Guide'
           : 'Caissa Chess',
       subtitle: 'Direct link to open this workspace',
       url: `${baseShareUrl}?tab=${encodeURIComponent(activeTab)}`,
@@ -1386,14 +1400,16 @@ export default function App() {
             Caissa
           </button>
 
-          {/* Zone 2: 5 concise single-line nav links */}
-          <nav className="flex items-center gap-5 sm:gap-7 overflow-x-auto thin-scroll">
+          {/* Zone 2: concise single-line nav links */}
+          <nav className="min-w-0 flex items-center gap-4 lg:gap-6 overflow-x-auto thin-scroll">
             {([
               ['play', t('navPlay')],
               ['analysis', t('navAnalysis')],
               ['puzzles', t('navPuzzles')],
               ['tournaments', t('navTournaments')],
               ['community', t('navCommunity')],
+              ['tasks', t('navTasks')],
+              ['guide', t('navGuide')],
             ] as [MainTab, string][]).map(([id, label]) => (
               <button
                 key={id}
@@ -1491,7 +1507,7 @@ export default function App() {
               type="button"
               onClick={() => setRewardsModalOpen(true)}
               className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
-              title="Quests, XP Level, Caissa Coins, Shop & Trophies"
+              title="XP Level, Caissa Coins, Shop & Trophies"
             >
               <Trophy className="w-3.5 h-3.5 text-amber-500" />
               <span className="font-mono">Lv.{getLevelFromXp(progression.xp).level}</span>
@@ -1566,23 +1582,6 @@ export default function App() {
 
       {/* Main Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
-        <DailyGoalsCard
-          progression={progression}
-          onOpenRewards={() => setRewardsModalOpen(true)}
-          onNavigateGoal={(questId) => {
-            if (questId === 'q-puzzles') {
-              setActiveTab('puzzles');
-            } else if (questId === 'q-analyze') {
-              setAnalysisSection('tools');
-              setActiveTab('analysis');
-            } else if (questId === 'q-variant') {
-              setPlayPayload({ variant: 'crazyhouse', fen: null, key: Date.now() });
-              setActiveTab('play');
-            } else {
-              setActiveTab('play');
-            }
-          }}
-        />
         {activeTab === 'play' && (
           <PlayView
             key={playPayload.key}
@@ -1612,30 +1611,36 @@ export default function App() {
               const score: 0 | 0.5 | 1 = won ? 1 : draw ? 0.5 : 0;
               const cat = classifyRatingCategory(rec.variant, rec.timeControl);
               const opponentR = userCol === 'w' ? rec.blackElo : rec.whiteElo;
+              const isRatedMatch =
+                !meta?.skipRatingUpdate &&
+                Boolean(rec.userColor) &&
+                !rec.timeControl.includes('Casual');
 
-              setUserRatings((prev) => {
-                const baseRating = prev[cat] ?? 1500;
-                const currentEntry = prev.glicko?.[cat] ?? {
-                  ...DEFAULT_GLICKO2_ENTRY,
-                  r: baseRating,
-                };
-                const updatedEntry = updateGlicko2Rating(currentEntry, [
-                  { opponentR: opponentR || 1500, opponentRd: 90, score },
-                ]);
-                const today = new Date().toISOString().slice(0, 10);
-                return {
-                  ...prev,
-                  [cat]: updatedEntry.r,
-                  glicko: {
-                    ...(prev.glicko || {}),
-                    [cat]: updatedEntry,
-                  },
-                  history: [
-                    ...prev.history.slice(-29),
-                    { date: today, category: cat, rating: updatedEntry.r },
-                  ],
-                };
-              });
+              if (isRatedMatch) {
+                setUserRatings((prev) => {
+                  const baseRating = prev[cat] ?? 1500;
+                  const currentEntry = prev.glicko?.[cat] ?? {
+                    ...DEFAULT_GLICKO2_ENTRY,
+                    r: baseRating,
+                  };
+                  const updatedEntry = updateGlicko2Rating(currentEntry, [
+                    { opponentR: opponentR || 1500, opponentRd: 90, score },
+                  ]);
+                  const today = new Date().toISOString().slice(0, 10);
+                  return {
+                    ...prev,
+                    [cat]: updatedEntry.r,
+                    glicko: {
+                      ...(prev.glicko || {}),
+                      [cat]: updatedEntry,
+                    },
+                    history: [
+                      ...prev.history.slice(-29),
+                      { date: today, category: cat, rating: updatedEntry.r },
+                    ],
+                  };
+                });
+              }
 
               setProgression((prev) =>
                 applyProgressionEvent(prev, {
@@ -1780,12 +1785,23 @@ export default function App() {
             visitorId={visitorId}
             games={games}
             userRatings={userRatings}
+            onChallengeStart={handleChallengeVariant}
+            onSpectateLiveRoom={(roomId) => {
+              setSpectateRoomId(roomId);
+              setActiveTab('play');
+            }}
+            onSendToAnalysis={(payload) => handleOpenAnalysis(payload)}
+          />
+        )}
+
+        {activeTab === 'tasks' && (
+          <TasksView
             progression={progression}
             onOpenRewards={() => setRewardsModalOpen(true)}
             onNavigateGoal={(questId) => {
-              if (questId === 'q-puzzles') {
+              if (questId === 'q-puzzles' || questId === 'quest-solve-puzzles') {
                 setActiveTab('puzzles');
-              } else if (questId === 'q-analyze') {
+              } else if (questId === 'q-analyze' || questId === 'quest-analyze') {
                 setAnalysisSection('tools');
                 setActiveTab('analysis');
               } else if (questId === 'q-variant') {
@@ -1795,14 +1811,23 @@ export default function App() {
                 setActiveTab('play');
               }
             }}
-            onChallengeStart={handleChallengeVariant}
-            onSpectateLiveRoom={(roomId) => {
-              setSpectateRoomId(roomId);
-              setActiveTab('play');
+            onNavigateTrophy={(trophyId) => {
+              if (trophyId === 'trophy-tactician') {
+                setActiveTab('puzzles');
+              } else if (trophyId === 'trophy-analyst') {
+                setAnalysisSection('tools');
+                setActiveTab('analysis');
+              } else if (trophyId === 'trophy-wild-explorer') {
+                setPlayPayload({ variant: 'crazyhouse', fen: null, key: Date.now() });
+                setActiveTab('play');
+              } else {
+                setActiveTab('play');
+              }
             }}
-            onSendToAnalysis={(payload) => handleOpenAnalysis(payload)}
           />
         )}
+
+        {activeTab === 'guide' && <GuideTabView />}
       </main>
 
       {/* Quiet, Honest Footer */}

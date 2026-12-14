@@ -30,7 +30,9 @@ interface SocialOverlayBarProps {
   authUser: AuthUser | null;
   authToken: string | null;
   visitorId: string;
-  onNavigateTab: (tab: 'play' | 'analysis' | 'puzzles' | 'tournaments' | 'community') => void;
+  onNavigateTab: (
+    tab: 'play' | 'analysis' | 'puzzles' | 'tournaments' | 'community' | 'tasks' | 'guide'
+  ) => void;
   onChallengeFriend: (variant: ChessVariant) => void;
 }
 

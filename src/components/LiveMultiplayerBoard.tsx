@@ -7,7 +7,9 @@ import {
   Move,
   PieceColor,
   UserPreferences,
+  UserRatings,
 } from '../types/chess';
+import { classifyRatingCategory } from '../utils/glicko2';
 import {
   createInitialState,
   exportPgn,
@@ -83,6 +85,7 @@ interface ServerArenaRoom {
 interface LiveMultiplayerBoardProps {
   prefs: UserPreferences;
   games?: GameRecord[];
+  userRatings?: UserRatings;
   authUser: AuthUser | null;
   authToken: string | null;
   userElo?: number;
@@ -99,6 +102,13 @@ interface LiveMultiplayerBoardProps {
   ) => void;
   onGameCompleted: (rec: GameRecord) => void;
   onPredictionWin?: (coins: number, label: string) => void;
+  onSendToAnalysis?: (payload: {
+    fen?: string;
+    moves?: Move[];
+    fens?: string[];
+    moveTimesMs?: number[];
+    variant: ChessVariant;
+  }) => void;
 }
 
 const LIVE_TIME_CONTROLS = ['0.25+0', '0.5+0', '1+0', '3+0', '3+2', '5+0', '5+3', '10+0'];
@@ -129,6 +139,7 @@ const SEAT_STORAGE_KEY = 'caissa_live_seat_v1';
 export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
   prefs,
   games = [],
+  userRatings,
   authUser,
   authToken,
   userElo,
@@ -138,6 +149,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
   onActiveRoomChange,
   onGameCompleted,
   onPredictionWin,
+  onSendToAnalysis,
 }) => {
   const [variant, setVariant] = useState<ChessVariant>('standard');
   const [timeControl, setTimeControl] = useState<string>('5+0');
@@ -174,9 +186,16 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
 
   const wsRef = useRef<WebSocket | null>(null);
   const recordedRoundRef = useRef<string>('');
+  const preFinishRatingRef = useRef<{ sig: string; beforeElo: number; category: string } | null>(null);
   const authTokenRef = useRef<string | null>(authToken);
   authTokenRef.current = authToken;
   const effectiveElo = userElo ?? authUser?.rating ?? 1600;
+  const liveRatingCategory = useMemo(
+    () => classifyRatingCategory(room?.variant || variant, room?.timeControl || timeControl),
+    [room?.variant, room?.timeControl, variant, timeControl]
+  );
+  const currentLiveCategoryElo =
+    (userRatings?.[liveRatingCategory] as number | undefined) ?? effectiveElo;
 
   const saveSeatSession = (roomId: string, seatToken: string, color: PieceColor) => {
     try {
@@ -446,6 +465,11 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
     }
 
     if (room.moves.length > 0 && (myColor === 'w' || myColor === 'b')) {
+      preFinishRatingRef.current = {
+        sig,
+        beforeElo: currentLiveCategoryElo,
+        category: liveRatingCategory.toUpperCase(),
+      };
       const pgnRes =
         room.winner === 'w' ? '1-0' : room.winner === 'b' ? '0-1' : '1/2-1/2';
       const opening = detectOpeningFromMoves(room.moves.map((m) => m.san || ''));
@@ -474,6 +498,8 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
         userColor: myColor,
         moveTimesMs: Array.isArray(room.moveTimesMs) ? room.moveTimesMs : undefined,
       });
+    } else {
+      preFinishRatingRef.current = null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.status, room?.winner, room?.series.round]);
@@ -799,9 +825,58 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
           resultSummary={
             room && room.status === 'finished'
               ? room.winner === 'draw'
-                ? `Game Drawn · ${room.resultReason || ''}`
+                ? room.resultReason || 'Draw'
                 : `${room.winner === 'w' ? room.whiteName : room.blackName} Wins · ${room.resultReason || ''}`
               : null
+          }
+          matchOutcome={
+            !room || room.status !== 'finished'
+              ? null
+              : room.resultReason?.toLowerCase().includes('abort')
+              ? 'aborted'
+              : room.winner === 'draw'
+              ? 'draw'
+              : myColor === 'w' || myColor === 'b'
+              ? room.winner === myColor
+                ? 'win'
+                : 'loss'
+              : 'finished'
+          }
+          eloSummary={
+            room && room.status === 'finished' && (myColor === 'w' || myColor === 'b')
+              ? (() => {
+                  const sig = `${room.id}-r${room.series.round}`;
+                  const snap =
+                    preFinishRatingRef.current?.sig === sig ? preFinishRatingRef.current : null;
+                  const delta =
+                    snap && userRatings
+                      ? currentLiveCategoryElo - snap.beforeElo
+                      : null;
+                  return {
+                    delta,
+                    currentElo: currentLiveCategoryElo,
+                    categoryLabel: (snap?.category || liveRatingCategory.toUpperCase()),
+                    note:
+                      room.moves.length === 0 || room.resultReason?.toLowerCase().includes('abort')
+                        ? 'Aborted · No ELO change'
+                        : 'Live match',
+                  };
+                })()
+              : null
+          }
+          onAnalyzeGame={
+            room && room.status === 'finished' && onSendToAnalysis
+              ? () => {
+                  setFullScreenGame(false);
+                  onSendToAnalysis({
+                    fen: room.fens?.[0],
+                    moves: room.moves,
+                    fens: room.fens,
+                    moveTimesMs: room.moveTimesMs,
+                    variant: room.variant,
+                  });
+                }
+              : undefined
           }
           topPlayer={buildLivePlayerInfo(topSide)}
           bottomPlayer={buildLivePlayerInfo(bottomSide)}
