@@ -18,17 +18,26 @@ import {
   type DgtConnectionStatus,
 } from '../utils/dgtBoard';
 import {
+  buildLocalCloudSnapshot,
+  mergeCloudSnapshotIntoLocal,
+  pullCloudSyncSnapshot,
+  pushCloudSyncSnapshot,
+} from '../utils/cloudSync';
+import {
   Award,
   Ban,
   Check,
+  Cloud,
   Copy,
   Download,
   KeyRound,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
   Trash2,
   Trophy,
   Umbrella,
+  Upload,
   Usb,
   X,
 } from 'lucide-react';
@@ -109,6 +118,8 @@ export const AccountEcosystemModal: React.FC<AccountEcosystemModalProps> = ({
   const [dgtBoardFen, setDgtBoardFen] = useState<string | null>(null);
   const [closeConfirmInput, setCloseConfirmInput] = useState('');
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [cloudUpdatedAt, setCloudUpdatedAt] = useState<string | null>(null);
+  const [cloudBusy, setCloudBusy] = useState(false);
 
   const authHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -143,6 +154,10 @@ export const AccountEcosystemModal: React.FC<AccountEcosystemModalProps> = ({
           if (Array.isArray(d?.tokens)) setTokens(d.tokens);
         })
         .catch(() => {});
+
+      pullCloudSyncSnapshot(authToken).then((res) => {
+        if (res.ok && res.updatedAt) setCloudUpdatedAt(res.updatedAt);
+      });
     }
   }, [open, authToken, prefs.username]);
 
@@ -429,6 +444,72 @@ export const AccountEcosystemModal: React.FC<AccountEcosystemModalProps> = ({
                     </div>
                   ))}
                 </div>
+              </div>
+            </div>
+
+            {/* Cross-Device Cloud Sync */}
+            <div className="p-4 rounded-lg border border-stone-200 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-950/60 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold flex items-center gap-1.5 text-stone-800 dark:text-zinc-200">
+                  <Cloud className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  Cross-Device Account Cloud Sync
+                </div>
+                <span className="text-[11px] font-mono text-stone-500 dark:text-zinc-400 tabular-nums">
+                  {cloudUpdatedAt
+                    ? `Last synced ${new Date(cloudUpdatedAt).toLocaleString()}`
+                    : authToken
+                    ? 'Ready to sync'
+                    : 'Sign in required'}
+                </span>
+              </div>
+              <p className="text-stone-600 dark:text-zinc-400">
+                Synchronize your ratings, XP, coins, opening SRS repertoire, puzzles, traps, and board settings across phone &amp; desktop.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={!authToken || cloudBusy}
+                  onClick={async () => {
+                    if (!authToken) return;
+                    setCloudBusy(true);
+                    const snap = buildLocalCloudSnapshot({ prefs, userRatings });
+                    const res = await pushCloudSyncSnapshot(authToken, snap);
+                    setCloudBusy(false);
+                    if (res.ok) {
+                      setCloudUpdatedAt(res.updatedAt || new Date().toISOString());
+                      setStatusNote('Synced local profile, repertoire & ratings to cloud.');
+                    } else {
+                      setStatusNote(res.error || 'Could not sync to cloud.');
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Sync Now
+                </button>
+                <button
+                  type="button"
+                  disabled={!authToken || cloudBusy}
+                  onClick={async () => {
+                    if (!authToken) return;
+                    setCloudBusy(true);
+                    const res = await pullCloudSyncSnapshot(authToken);
+                    setCloudBusy(false);
+                    if (res.ok && res.snapshot) {
+                      mergeCloudSnapshotIntoLocal(res.snapshot);
+                      setCloudUpdatedAt(res.updatedAt || res.snapshot.updatedAt);
+                      setStatusNote('Restored & merged cloud progress into this device.');
+                    } else if (res.ok) {
+                      setStatusNote('No cloud backup saved for this account yet.');
+                    } else {
+                      setStatusNote(res.error || 'Could not fetch cloud backup.');
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-zinc-700 hover:bg-stone-100 dark:hover:bg-zinc-800 disabled:opacity-45 text-stone-800 dark:text-zinc-200 font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Restore from Cloud
+                </button>
               </div>
             </div>
           </div>

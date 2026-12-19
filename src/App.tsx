@@ -64,6 +64,13 @@ import {
 import { AudioVisualizer } from './components/AudioVisualizer';
 import { announceAnalysisText, soundFX, stopSpeech } from './utils/sound';
 import {
+  buildLocalCloudSnapshot,
+  CloudSyncSnapshot,
+  mergeCloudSnapshotIntoLocal,
+  pullCloudSyncSnapshot,
+  pushCloudSyncSnapshot,
+} from './utils/cloudSync';
+import {
   Award,
   Coins,
   Crown,
@@ -116,6 +123,7 @@ const DEFAULT_PREFS: UserPreferences = {
   premoveEnabled: true,
   moveMethod: 'both',
   showRatings: true,
+  hapticsEnabled: true,
   isBot: false,
   username: 'CaissaPlayer',
 };
@@ -633,6 +641,11 @@ export default function App() {
       setPaymentReceipts(loadGuestReceipts());
       return;
     }
+    pullCloudSyncSnapshot(token).then((syncRes) => {
+      if (syncRes.ok && syncRes.snapshot) {
+        mergeCloudSnapshotIntoLocal(syncRes.snapshot);
+      }
+    });
     fetch('/api/payments/history', {
       headers: { Authorization: `Bearer ${token}` },
     })
@@ -1038,6 +1051,7 @@ export default function App() {
     fens?: string[];
     moveTimesMs?: number[];
     variant: ChessVariant;
+    autoMistakeDrill?: boolean;
   } | null>(null);
 
   // Deep-link URL hash parser (#play=<variant>&fen=<encoded> / #analysis=<variant>&fen=<encoded>)
@@ -1132,6 +1146,7 @@ export default function App() {
     const langObj = LANGUAGES.find((l) => l.code === prefs.language);
     root.dir = langObj?.dir || 'ltr';
     soundFX.enabled = prefs.soundEnabled;
+    soundFX.hapticsEnabled = prefs.hapticsEnabled !== false;
     soundFX.theme = prefs.soundTheme || 'standard';
     soundFX.setFocusMusic(Boolean(prefs.focusMusic), false);
 
@@ -1141,6 +1156,33 @@ export default function App() {
       // ignore
     }
   }, [prefs]);
+
+  useEffect(() => {
+    const onCloudRestored = (ev: Event) => {
+      const detail = (ev as CustomEvent<CloudSyncSnapshot>).detail;
+      if (!detail) return;
+      if (detail.prefs) {
+        setPrefs((prev) => ({ ...prev, ...detail.prefs }));
+      }
+      if (detail.userRatings) {
+        setUserRatings(detail.userRatings);
+      }
+      if (detail.progression) {
+        setProgression(detail.progression);
+      }
+    };
+    window.addEventListener('caissa:cloud-restored', onCloudRestored);
+    return () => window.removeEventListener('caissa:cloud-restored', onCloudRestored);
+  }, []);
+
+  useEffect(() => {
+    if (!authToken || isLocalAuthToken(authToken)) return;
+    const timer = window.setTimeout(() => {
+      const snap = buildLocalCloudSnapshot({ prefs, userRatings, progression });
+      void pushCloudSyncSnapshot(authToken, snap);
+    }, 2200);
+    return () => window.clearTimeout(timer);
+  }, [authToken, prefs, userRatings, progression]);
 
   useEffect(() => {
     if (!authToken || isLocalAuthToken(authToken)) return;
@@ -1271,6 +1313,7 @@ export default function App() {
     fens?: string[];
     moveTimesMs?: number[];
     variant: ChessVariant;
+    autoMistakeDrill?: boolean;
   }) => {
     setAnalysisPayload(payload);
     setAnalysisSection('tools');
@@ -1797,6 +1840,8 @@ export default function App() {
         {activeTab === 'tasks' && (
           <TasksView
             progression={progression}
+            games={games}
+            userRatings={userRatings}
             onOpenRewards={() => setRewardsModalOpen(true)}
             onNavigateGoal={(questId) => {
               if (questId === 'q-puzzles' || questId === 'quest-solve-puzzles') {

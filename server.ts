@@ -2319,8 +2319,17 @@ async function startServer() {
             const fen = parsed.fens[targetPly];
             if (fen) {
               const st = parseFen(fen, 'standard');
-              const firstMoveValid = uciToMove(st, puz.solution[0]);
-              if (firstMoveValid) {
+              let simSt = st;
+              let fullLineValid = true;
+              for (const uci of puz.solution) {
+                const mv = uciToMove(simSt, uci);
+                if (!mv) {
+                  fullLineValid = false;
+                  break;
+                }
+                simSt = makeMove(simSt, mv).next;
+              }
+              if (fullLineValid) {
                 const themes =
                   Array.isArray(puz.themes) && puz.themes.length > 0
                     ? puz.themes.slice(0, 4).map((t) =>

@@ -421,6 +421,7 @@ interface ChessBoardProps {
   moveBadge?: { sq: string; symbol: '!!' | '!' | '!?' | '?' | '??' } | null;
   controlHeatmap?: number[][] | null;
   hangingSquares?: Set<string> | null;
+  threatRadar?: { pins: Set<string>; forks: Set<string> } | null;
   keyboardCursorEnabled?: boolean;
   mysteryEnemyColor?: PieceColor | null;
   revealedSquares?: Set<string> | null;
@@ -474,6 +475,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   moveBadge = null,
   controlHeatmap = null,
   hangingSquares = null,
+  threatRadar = null,
   keyboardCursorEnabled = false,
   mysteryEnemyColor = null,
   revealedSquares = null,
@@ -1215,6 +1217,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 keyboardCursorEnabled && cursorSq && cursorSq[0] === r && cursorSq[1] === c;
               const heatmapVal = controlHeatmap ? controlHeatmap[r]?.[c] ?? 0 : 0;
               const isHangingSq = hangingSquares ? hangingSquares.has(sq) : false;
+              const isPinnedSq = threatRadar ? threatRadar.pins.has(sq) : false;
+              const isForkedSq = threatRadar ? threatRadar.forks.has(sq) : false;
               const isPortalSq = portalSquares.includes(sq);
               const isFrozenSq = frozenSquares ? frozenSquares.has(sq) : false;
               const isShieldedSq = shieldedSquares ? shieldedSquares.has(sq) : false;
@@ -1282,11 +1286,23 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     <div className="absolute inset-0.5 rounded-full border-2 border-amber-400 bg-amber-400/20 pointer-events-none z-15" />
                   )}
 
-                  {/* Hanging piece warning ring */}
+                  {/* Hanging / Pinned / Forked Threat Radar markers */}
                   {isHangingSq && (
                     <div
-                      className="absolute inset-1 rounded-md border-2 border-rose-500/80 animate-pulse pointer-events-none z-15"
-                      title="Undefended hanging piece!"
+                      className="absolute inset-1 rounded-md border-2 border-rose-500/85 pointer-events-none z-15"
+                      title="Undefended hanging piece"
+                    />
+                  )}
+                  {isPinnedSq && (
+                    <div
+                      className="absolute inset-1 rounded-full border-2 border-indigo-500/90 pointer-events-none z-15"
+                      title="Absolute Pin to King"
+                    />
+                  )}
+                  {isForkedSq && (
+                    <div
+                      className="absolute inset-1 rounded-md border-2 border-dashed border-amber-500/95 pointer-events-none z-15"
+                      title="Multi-Piece Fork Target"
                     />
                   )}
 

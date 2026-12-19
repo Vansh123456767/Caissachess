@@ -694,6 +694,7 @@ export interface UserPreferences {
   equippedFrame?: AvatarFrameId;
   moveMethod?: MoveMethodId;
   showRatings?: boolean;
+  hapticsEnabled?: boolean;
   isBot?: boolean;
   username: string;
 }

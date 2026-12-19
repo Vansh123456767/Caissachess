@@ -2,11 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Flag,
+  GraduationCap,
   Handshake,
   Microscope,
   Minimize2,
   Minus,
   RotateCcw,
+  Share2,
   Swords,
   TrendingDown,
   TrendingUp,
@@ -47,6 +49,8 @@ interface FullscreenGameOverlayProps {
   matchOutcome?: FullscreenMatchOutcome | null;
   eloSummary?: FullscreenEloSummary | null;
   onAnalyzeGame?: () => void;
+  onRetryMistakes?: () => void;
+  onShareHighlight?: () => void;
   topPlayer: FullscreenPlayerCardInfo;
   bottomPlayer: FullscreenPlayerCardInfo;
   displayedState: BoardState;
@@ -85,6 +89,8 @@ export const FullscreenGameOverlay: React.FC<FullscreenGameOverlayProps> = ({
   matchOutcome = null,
   eloSummary = null,
   onAnalyzeGame,
+  onRetryMistakes,
+  onShareHighlight,
   topPlayer,
   bottomPlayer,
   displayedState,
@@ -452,6 +458,26 @@ export const FullscreenGameOverlay: React.FC<FullscreenGameOverlayProps> = ({
                         >
                           <Microscope className="w-4 h-4 shrink-0" />
                           Analyze Game
+                        </button>
+                      )}
+                      {isFinished && onRetryMistakes && (
+                        <button
+                          type="button"
+                          onClick={onRetryMistakes}
+                          className="w-full py-2.5 px-4 rounded-lg border border-emerald-600/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                        >
+                          <GraduationCap className="w-4 h-4 shrink-0" />
+                          Retry Your Mistakes
+                        </button>
+                      )}
+                      {isFinished && onShareHighlight && (
+                        <button
+                          type="button"
+                          onClick={onShareHighlight}
+                          className="w-full py-2.5 px-4 rounded-lg border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-stone-800 dark:text-zinc-100 text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                        >
+                          <Share2 className="w-4 h-4 shrink-0" />
+                          Highlight Card
                         </button>
                       )}
                       {onStartOrRematch && (

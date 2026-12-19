@@ -841,6 +841,7 @@ export function analyzePositionMultiPv(
   targetElo = 2600,
   searchMode: EngineSearchMode = 'standard'
 ): EngineLine[] {
+  if (checkInstantVariantTerminal(state)) return [];
   const allRootLegal = orderMoves(getLegalMoves(state));
   if (allRootLegal.length === 0) return [];
   const allowedSet = rootMoveUcis && rootMoveUcis.length > 0 ? new Set(rootMoveUcis) : null;
@@ -989,7 +990,11 @@ export function findThreatLine(state: BoardState, depth = 3): EngineLine | null 
 
 export function formatEval(evalCp: number, mateIn?: number): string {
   if (mateIn !== undefined) {
+    if (mateIn === 0) return evalCp >= 0 ? '1-0' : '0-1';
     return `${mateIn > 0 ? '#' : '-#'}${Math.abs(mateIn)}`;
+  }
+  if (Math.abs(evalCp) >= MATE_SCORE) {
+    return evalCp > 0 ? '1-0' : '0-1';
   }
   if (Math.abs(evalCp) > MATE_THRESHOLD) {
     const plies = MATE_SCORE - Math.abs(evalCp);
@@ -1001,6 +1006,7 @@ export function formatEval(evalCp: number, mateIn?: number): string {
 }
 
 export function evalToWhitePercent(evalCp: number): number {
+  if (Math.abs(evalCp) >= MATE_SCORE) return evalCp > 0 ? 100 : 0;
   if (Math.abs(evalCp) > MATE_THRESHOLD) return evalCp > 0 ? 98 : 2;
   const clamped = Math.max(-1000, Math.min(1000, evalCp));
   const pct = 50 + 45 * (2 / (1 + Math.exp(-0.004 * clamped)) - 1);
@@ -1388,4 +1394,125 @@ export function findHangingSquares(state: BoardState): Set<string> {
     }
   }
   return hanging;
+}
+
+export interface TacticalAlertSquares {
+  pins: Set<string>;
+  forks: Set<string>;
+}
+
+const ALERT_PIECE_VAL: Record<string, number> = {
+  p: 1,
+  n: 3,
+  b: 3,
+  r: 5,
+  q: 9,
+  k: 100,
+};
+
+export function findTacticalAlertSquares(state: BoardState): TacticalAlertSquares {
+  const pins = new Set<string>();
+  const forks = new Set<string>();
+
+  // 1) Detect pieces absolutely pinned to either King along rays
+  const dirs: [number, number, ('r' | 'q' | 'b')[]][] = [
+    [-1, 0, ['r', 'q']],
+    [1, 0, ['r', 'q']],
+    [0, -1, ['r', 'q']],
+    [0, 1, ['r', 'q']],
+    [-1, -1, ['b', 'q']],
+    [-1, 1, ['b', 'q']],
+    [1, -1, ['b', 'q']],
+    [1, 1, ['b', 'q']],
+  ];
+
+  for (const kingColor of ['w', 'b'] as PieceColor[]) {
+    const kPos = findKing(state.board, kingColor);
+    if (!kPos) continue;
+    const opp: PieceColor = kingColor === 'w' ? 'b' : 'w';
+    for (const [dr, dc, sliders] of dirs) {
+      let blockerSq: string | null = null;
+      for (let step = 1; step < 8; step++) {
+        const nr = kPos[0] + dr * step;
+        const nc = kPos[1] + dc * step;
+        if (nr < 0 || nr >= 8 || nc < 0 || nc >= 8) break;
+        const sqPiece = state.board[nr][nc];
+        if (!sqPiece) continue;
+        if (!blockerSq) {
+          if (sqPiece.color === kingColor) {
+            blockerSq = coordToSq(nr, nc);
+          } else {
+            break;
+          }
+        } else {
+          if (sqPiece.color === opp && (sliders as string[]).includes(sqPiece.type)) {
+            pins.add(blockerSq);
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  // 2) Detect active forks (pieces simultaneously threatening >= 2 valuable/undefended enemy pieces)
+  const knightSteps: [number, number][] = [
+    [-2, -1], [-2, 1], [-1, -2], [-1, 2],
+    [1, -2], [1, 2], [2, -1], [2, 1],
+  ];
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const attacker = state.board[r][c];
+      if (!attacker || attacker.type === 'k') continue;
+      const targets: string[] = [];
+      const considerTarget = (tr: number, tc: number) => {
+        const target = state.board[tr][tc];
+        if (!target || target.color === attacker.color) return;
+        const atkVal = ALERT_PIECE_VAL[attacker.type] ?? 1;
+        const tgtVal = ALERT_PIECE_VAL[target.type] ?? 1;
+        const defended = isSquareAttacked(state.board, tr, tc, target.color);
+        if (tgtVal > atkVal || (!defended && tgtVal >= 3)) {
+          targets.push(coordToSq(tr, tc));
+        }
+      };
+
+      if (attacker.type === 'p') {
+        const dir = attacker.color === 'w' ? -1 : 1;
+        for (const dc of [-1, 1]) {
+          const nr = r + dir;
+          const nc = c + dc;
+          if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) considerTarget(nr, nc);
+        }
+      } else if (attacker.type === 'n') {
+        for (const [dr, dc] of knightSteps) {
+          const nr = r + dr;
+          const nc = c + dc;
+          if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) considerTarget(nr, nc);
+        }
+      } else {
+        const rayDirs: [number, number][] =
+          attacker.type === 'b'
+            ? [[-1, -1], [-1, 1], [1, -1], [1, 1]]
+            : attacker.type === 'r'
+            ? [[-1, 0], [1, 0], [0, -1], [0, 1]]
+            : [[-1, -1], [-1, 1], [1, -1], [1, 1], [-1, 0], [1, 0], [0, -1], [0, 1]];
+        for (const [dr, dc] of rayDirs) {
+          for (let step = 1; step < 8; step++) {
+            const nr = r + dr * step;
+            const nc = c + dc * step;
+            if (nr < 0 || nr >= 8 || nc < 0 || nc >= 8) break;
+            if (state.board[nr][nc]) {
+              considerTarget(nr, nc);
+              break;
+            }
+          }
+        }
+      }
+
+      if (targets.length >= 2) {
+        targets.forEach((sq) => forks.add(sq));
+      }
+    }
+  }
+
+  return { pins, forks };
 }

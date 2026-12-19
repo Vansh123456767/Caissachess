@@ -236,6 +236,12 @@ export function registerServerFeatures(deps: FeatureDeps): {
       glicko_json TEXT,
       closed_at TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS user_cloud_sync (
+      username_lower TEXT PRIMARY KEY,
+      payload_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   // Seed default live broadcast & weekly puzzle votes on clean DB
@@ -1278,6 +1284,51 @@ export function registerServerFeatures(deps: FeatureDeps): {
     ).run(actor.username.toLowerCase(), now);
     db.prepare('DELETE FROM api_tokens WHERE username = ?').run(actor.username);
     res.json({ ok: true, closedAt: now });
+  });
+
+  app.get('/api/account/sync', (req: Request, res: Response) => {
+    const actor = requireSignedIn(req, res);
+    if (!actor) return;
+    const row = db
+      .prepare('SELECT payload_json, updated_at FROM user_cloud_sync WHERE username_lower = ?')
+      .get(actor.username.toLowerCase()) as { payload_json: string; updated_at: string } | undefined;
+    if (!row) {
+      res.json({ snapshot: null, updatedAt: null });
+      return;
+    }
+    try {
+      res.json({
+        snapshot: JSON.parse(row.payload_json),
+        updatedAt: row.updated_at,
+      });
+    } catch {
+      res.json({ snapshot: null, updatedAt: row.updated_at });
+    }
+  });
+
+  app.post('/api/account/sync', (req: Request, res: Response) => {
+    if (!checkApiRateLimit(req, res, 'account-sync', 30, 60_000)) return;
+    const actor = requireSignedIn(req, res);
+    if (!actor) return;
+    const rawSnapshot = req.body?.snapshot;
+    if (!rawSnapshot || typeof rawSnapshot !== 'object' || Array.isArray(rawSnapshot)) {
+      res.status(400).json({ error: 'Invalid cloud sync payload.' });
+      return;
+    }
+    const serialized = JSON.stringify(rawSnapshot);
+    if (serialized.length > 256 * 1024) {
+      res.status(413).json({ error: 'Cloud sync payload exceeds 256KB limit.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO user_cloud_sync (username_lower, payload_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(username_lower) DO UPDATE SET
+         payload_json = excluded.payload_json,
+         updated_at = excluded.updated_at`
+    ).run(actor.username.toLowerCase(), serialized, now);
+    res.json({ ok: true, updatedAt: now });
   });
 
   // 10) Real Lichess.org Public Account & Games Importer Bridge

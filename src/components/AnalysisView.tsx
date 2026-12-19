@@ -32,6 +32,7 @@ import { getPlanLimits, normalizeQuotaUsage, PLAN_CATALOG } from '../catalog/pla
 import {
   coordToSq,
   createInitialState,
+  evaluateGameResult,
   exportPgn,
   getLegalMoves,
   makeMove,
@@ -50,6 +51,7 @@ import {
   EngineLine,
   finalizeGameAnalysis,
   findHangingSquares,
+  findTacticalAlertSquares,
   findThreatLine,
   formatEval,
   type PositionEvalSnapshot,
@@ -67,6 +69,29 @@ import { ChessBoard, useResolvedBoardPalette } from './ChessBoard';
 import { ChessPiece } from './ChessPiece';
 import { EvalBar } from './EvalBar';
 import { MaterialStrip } from './MaterialStrip';
+import { CoachSummaryPanel } from './CoachSummaryPanel';
+import { MatchHighlightModal } from './MatchHighlightModal';
+import { PositionalInsightsCard } from './PositionalInsightsCard';
+import { PieceActivityCard } from './PieceActivityCard';
+import { PositionVaultCard } from './PositionVaultCard';
+import { MaterialTimelineCard } from './MaterialTimelineCard';
+import { TacticalRadarCard } from './TacticalRadarCard';
+import { EndgameChecklistCard } from './EndgameChecklistCard';
+import { PositionTransformCard } from './PositionTransformCard';
+import { CenterControlCard } from './CenterControlCard';
+import { KingSafetyCard } from './KingSafetyCard';
+import { TradeCalculatorCard } from './TradeCalculatorCard';
+import { PgnMetadataCard } from './PgnMetadataCard';
+import { OpeningPrinciplesCard } from './OpeningPrinciplesCard';
+import { FenInspectorCard } from './FenInspectorCard';
+import { GamePhaseCard } from './GamePhaseCard';
+import { ScoresheetCard } from './ScoresheetCard';
+import { PinAndCheckScannerCard } from './PinAndCheckScannerCard';
+import { AttackBalanceCard } from './AttackBalanceCard';
+import { LegalMovesCard } from './LegalMovesCard';
+import { FileStructureCard } from './FileStructureCard';
+import { HangingPiecesCard } from './HangingPiecesCard';
+import { SpaceAndCastlingCard } from './SpaceAndCastlingCard';
 import { computeMaterialSummary } from '../utils/material';
 import { announceAnalysisText, announceMove, sanToSpoken, soundFX } from '../utils/sound';
 import {
@@ -114,6 +139,7 @@ interface AnalysisViewProps {
     fens?: string[];
     moveTimesMs?: number[];
     variant: ChessVariant;
+    autoMistakeDrill?: boolean;
   } | null;
   onSaveExtractedPuzzles: (puzzles: Puzzle[]) => void;
   onPlayFromPosition: (fen: string, variant: ChessVariant) => void;
@@ -353,6 +379,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [lichessLoading, setLichessLoading] = useState(false);
   const [lichessMsg, setLichessMsg] = useState<string | null>(null);
   const [showControlHeatmap, setShowControlHeatmap] = useState(false);
+  const [showHighlightModal, setShowHighlightModal] = useState(false);
   const [showReplayCard, setShowReplayCard] = useState(false);
   const [replayCardPly, setReplayCardPly] = useState(0);
   const [replayCardPlaying, setReplayCardPlaying] = useState(true);
@@ -365,6 +392,8 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const reviewPoolRef = useRef<Worker[]>([]);
   const liveReqIdRef = useRef(0);
   const reviewReqIdRef = useRef(0);
+  const pendingAutoMistakeDrillRef = useRef<boolean>(Boolean(incomingPayload?.autoMistakeDrill));
+  const playbackTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const liveCacheRef = useRef<Map<string, { lines: EngineLine[]; threat: EngineLine | null }>>(
     new Map()
   );
@@ -416,6 +445,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [srsStepIdx, setSrsStepIdx] = useState<number>(0);
   const [srsFeedback, setSrsFeedback] = useState<string | null>(null);
   const [srsSavedToast, setSrsSavedToast] = useState<string | null>(null);
+  const [repertoireImportInput, setRepertoireImportInput] = useState('');
 
   useEffect(() => {
     try {
@@ -469,6 +499,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     setVariationTree(buildRootTreeFromMoves(v, startFen, incomingPayload.moves || []));
     setActiveTreeNodeId('root');
     setSubTab('board');
+    pendingAutoMistakeDrillRef.current = Boolean(incomingPayload.autoMistakeDrill);
   }, [incomingPayload]);
 
   const activeVarBranch = useMemo(() => {
@@ -911,6 +942,67 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
     window.setTimeout(() => setSrsSavedToast(null), 2400);
   };
 
+  const handleLoadSrsCardToBoard = (card: RepertoireSrsCard) => {
+    const init = createInitialState('standard');
+    let st = init;
+    const loadedMoves: Move[] = [];
+    const loadedFens: string[] = [toFen(init)];
+    for (const san of card.movesSans) {
+      const mv = sanToMove(st, san);
+      if (!mv) break;
+      const r = makeMove(st, mv);
+      loadedMoves.push({ ...mv, san: r.san, uci: r.uci });
+      loadedFens.push(toFen(r.next));
+      st = r.next;
+    }
+    setVariant('standard');
+    setInitialFen(loadedFens[0]);
+    setMoves(loadedMoves);
+    setFens(loadedFens);
+    setPly(loadedMoves.length);
+    setFlipped(card.side === 'b');
+    setActiveSrsCardId(null);
+    setRepertoireDrill(false);
+    setSrsSavedToast(`Loaded "${card.eco} ${card.name}" on board.`);
+    window.setTimeout(() => setSrsSavedToast(null), 2200);
+  };
+
+  const handleImportRepertoireLine = () => {
+    const raw = repertoireImportInput.trim();
+    if (!raw) return;
+    const parsed = parsePgn(raw);
+    const sans = parsed.moves.map((m) => m.san || '').filter(Boolean);
+    if (sans.length < 2) {
+      setSrsSavedToast('Enter at least 2 valid moves (e.g. 1. e4 c5 2. Nf3 d6) to import.');
+      window.setTimeout(() => setSrsSavedToast(null), 2400);
+      return;
+    }
+    const op = detectOpeningFromMoves(sans);
+    const titleFromHeaders = parsed.headers['Opening'] || parsed.headers['Event'];
+    const card: RepertoireSrsCard = {
+      id: `srs-${Date.now()}`,
+      eco: op.eco || 'A00',
+      name:
+        titleFromHeaders && titleFromHeaders !== '?' && titleFromHeaders !== 'Casual Game'
+          ? titleFromHeaders
+          : op.name || 'Imported Line',
+      movesSans: sans,
+      side: drillSide,
+      easeFactor: 2.5,
+      intervalDays: 0,
+      repetitions: 0,
+      nextDueAt: Date.now(),
+    };
+    const sig = `${card.side}:${card.movesSans.join(' ')}`;
+    setRepertoireCards((prev) => {
+      if (prev.some((c) => `${c.side}:${c.movesSans.join(' ')}` === sig)) return prev;
+      return [card, ...prev];
+    });
+    setRepertoireImportInput('');
+    setSrsSavedToast(`Imported "${card.eco} ${card.name}" (${sans.length} plies) to repertoire!`);
+    window.setTimeout(() => setSrsSavedToast(null), 2500);
+  };
+
   const handleBoardMove = (mv: Move) => {
     // SM-2 Opening Repertoire Drill verification
     if (subTab === 'explorer' && activeSrsCard) {
@@ -1258,12 +1350,33 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
 
   const startMistakeDrill = async () => {
     if (!reviewData) {
+      pendingAutoMistakeDrillRef.current = true;
       await runFullGameAnalysis();
+      return;
     }
     setMistakeDrillActive(true);
     setMistakeIndex(0);
     setMistakeFeedback(null);
   };
+
+  useEffect(() => {
+    if (!pendingAutoMistakeDrillRef.current) return;
+    if (moves.length === 0) {
+      pendingAutoMistakeDrillRef.current = false;
+      return;
+    }
+    if (!reviewData && !reviewProgress) {
+      void runFullGameAnalysis();
+    } else if (reviewData) {
+      pendingAutoMistakeDrillRef.current = false;
+      if (mistakesList.length > 0) {
+        setMistakeDrillActive(true);
+        setMistakeIndex(0);
+        setMistakeFeedback(null);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewData, reviewProgress, moves.length, mistakesList.length]);
 
   useEffect(() => {
     if (mistakeDrillActive && mistakesList[mistakeIndex]) {
@@ -1621,6 +1734,13 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   };
 
   const topLine = lines[0];
+  const terminalResult = useMemo(() => evaluateGameResult(currentState), [currentState]);
+  const terminalEvalCp = useMemo<number | null>(() => {
+    if (!terminalResult) return null;
+    if (terminalResult.winner === 'w') return 90000;
+    if (terminalResult.winner === 'b') return -90000;
+    return 0;
+  }, [terminalResult]);
   const boardThemePalette = useResolvedBoardPalette(prefs.boardTheme, prefs.customBoardColors);
 
   return (
@@ -2021,8 +2141,8 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
 
             <div className="w-full max-w-[580px] flex items-stretch justify-center gap-2.5">
               <EvalBar
-                evalCp={topLine ? topLine.evalCp : 0}
-                mateIn={topLine?.mateIn}
+                evalCp={terminalEvalCp !== null ? terminalEvalCp : topLine ? topLine.evalCp : 0}
+                mateIn={terminalEvalCp !== null ? undefined : topLine?.mateIn}
                 flipped={flipped}
               />
               <ChessBoard
@@ -2047,6 +2167,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                 screenReaderMode={prefs.screenReaderMode}
                 controlHeatmap={showControlHeatmap ? computeBoardControlHeatmap(currentState) : undefined}
                 hangingSquares={showControlHeatmap ? findHangingSquares(currentState) : undefined}
+                threatRadar={showControlHeatmap ? findTacticalAlertSquares(currentState) : undefined}
                 moveBadge={(() => {
                   if (activeVariation || ply <= 0 || !reviewData) return null;
                   const rev = reviewData.analyzed[ply - 1];
@@ -2095,8 +2216,29 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
               />
             </div>
 
-            {/* Playback Controls */}
-            <div className="w-full max-w-[540px] flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-lg px-3 py-2">
+            {/* Playback Controls (supports left/right touch swipe on mobile) */}
+            <div
+              className="w-full max-w-[540px] flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-lg px-3 py-2 touch-pan-y"
+              onTouchStart={(e) => {
+                const t = e.touches[0];
+                if (t) playbackTouchStartRef.current = { x: t.clientX, y: t.clientY };
+              }}
+              onTouchEnd={(e) => {
+                const start = playbackTouchStartRef.current;
+                playbackTouchStartRef.current = null;
+                const t = e.changedTouches[0];
+                if (!start || !t) return;
+                const dx = t.clientX - start.x;
+                const dy = t.clientY - start.y;
+                if (Math.abs(dx) < 42 || Math.abs(dx) < Math.abs(dy) * 1.35) return;
+                setAutoReplay(false);
+                if (dx < 0) {
+                  setPly((p) => Math.min(moves.length, p + 1));
+                } else {
+                  setPly((p) => Math.max(0, p - 1));
+                }
+              }}
+            >
               <div className="flex items-center gap-1">
                 <button
                   type="button"
@@ -2310,6 +2452,17 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                         <Swords className="w-3.5 h-3.5" />
                         Play
                       </button>
+                      {moves.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowHighlightModal(true)}
+                          title="Open shareable match highlight card & PNG generator"
+                          className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 text-xs font-medium text-stone-700 dark:text-zinc-300 hover:bg-stone-50 dark:hover:bg-zinc-800 flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <Share2 className="w-3.5 h-3.5 text-emerald-600" />
+                          Highlight
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setShowEngineSettings((v) => !v)}
@@ -2719,9 +2872,32 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       )}
 
                       {lines.length === 0 ? (
-                        <div className="text-xs text-stone-500 dark:text-zinc-400 py-2">
-                          {engineComputing ? 'Computing Multi-PV lines...' : 'No legal moves in terminal position.'}
-                        </div>
+                        terminalResult ? (
+                          <div className="px-2.5 py-2 rounded-lg bg-stone-50 dark:bg-zinc-950 flex items-center gap-3 text-xs">
+                            <span
+                              className={`font-mono font-bold tabular-nums w-12 shrink-0 ${
+                                terminalResult.winner === 'w'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : terminalResult.winner === 'b'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-stone-600 dark:text-zinc-400'
+                              }`}
+                            >
+                              {terminalResult.winner === 'w'
+                                ? '1-0'
+                                : terminalResult.winner === 'b'
+                                ? '0-1'
+                                : '½-½'}
+                            </span>
+                            <span className="text-stone-800 dark:text-zinc-200 font-medium">
+                              {terminalResult.reason}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="text-xs text-stone-500 dark:text-zinc-400 py-2">
+                            {engineComputing ? 'Computing Multi-PV lines...' : 'No legal moves in terminal position.'}
+                          </div>
+                        )
                       ) : (
                         lines.map((line) => (
                           <button
@@ -2933,6 +3109,21 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                           </div>
                         </div>
                       )}
+
+                      <CoachSummaryPanel
+                        analyzed={reviewData.analyzed}
+                        accuracy={reviewData.accuracy}
+                        acpl={reviewData.acpl}
+                        moveTimesMs={loadedMoveTimesMs}
+                        mistakesList={mistakesList}
+                        onJumpToPly={(targetPly) => {
+                          setActiveVariation(null);
+                          setAutoReplay(false);
+                          setPly(targetPly);
+                        }}
+                        onStartMistakeDrill={startMistakeDrill}
+                        onOpenHighlightCard={() => setShowHighlightModal(true)}
+                      />
 
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="text-stone-500 dark:text-zinc-400 font-medium">
@@ -3482,6 +3673,111 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   </div>
                   )}
                 </div>
+
+                {/* Pawn Structure Analyzer + ASCII/Markdown/Study-Sheet Export */}
+                <PositionalInsightsCard
+                  state={currentState}
+                  fen={currentFen}
+                  openingName={`${openingDetected.eco || 'A00'} · ${openingDetected.name || 'Custom Position'}`}
+                  moves={moves}
+                  flipped={flipped}
+                />
+
+                {/* Piece Activity & Mobility Meter */}
+                <PieceActivityCard state={currentState} />
+
+                {/* Threat & Capture Scanner */}
+                <TacticalRadarCard
+                  state={currentState}
+                  onPlaySan={playSanFromExplorer}
+                />
+
+                {/* Endgame Conversion Checklist (auto-shown in simplified positions) */}
+                <EndgameChecklistCard state={currentState} />
+
+                {/* Material Balance Timeline Graph */}
+                <MaterialTimelineCard
+                  fens={fens}
+                  variant={variant}
+                  currentPly={ply}
+                  onJumpToPly={(targetPly) => {
+                    setActiveVariation(null);
+                    setPly(Math.max(0, Math.min(fens.length - 1, targetPly)));
+                  }}
+                />
+
+                {/* King Safety & Shelter Gauge */}
+                <KingSafetyCard state={currentState} />
+
+                {/* Center Control 4x4 Attack Matrix */}
+                <CenterControlCard state={currentState} />
+
+                {/* Position Symmetry & One-Click Transforms */}
+                <PositionTransformCard
+                  currentFen={currentFen}
+                  variant={variant}
+                  onApplyFen={loadFenIntoAnalysis}
+                />
+
+                {/* Piece Trade & Exchange Calculator */}
+                <TradeCalculatorCard />
+
+                {/* PGN Header & Tournament Card Exporter */}
+                <PgnMetadataCard
+                  moves={moves}
+                  defaultWhite={prefs.username || 'White'}
+                  defaultBlack="Opponent"
+                  initialResult={
+                    terminalResult?.winner === 'w'
+                      ? '1-0'
+                      : terminalResult?.winner === 'b'
+                      ? '0-1'
+                      : terminalResult
+                      ? '1/2-1/2'
+                      : '*'
+                  }
+                />
+
+                {/* Opening Principles Coach (active in first 12 moves) */}
+                <OpeningPrinciplesCard state={currentState} ply={ply} />
+
+                {/* FEN Inspector & 50-Move Draw Rule Clock */}
+                <FenInspectorCard fen={currentFen} />
+
+                {/* Game Phase & Piece Counts */}
+                <GamePhaseCard state={currentState} ply={ply} />
+
+                {/* Paper Tournament Scoresheet */}
+                <ScoresheetCard
+                  moves={moves}
+                  title={`${openingDetected.eco || 'A00'} · ${openingDetected.name || 'Caissa Game'}`}
+                />
+
+                {/* Pins & Available Checking Moves */}
+                <PinAndCheckScannerCard state={currentState} />
+
+                {/* Full-Board 64-Square Attack Balance Map */}
+                <AttackBalanceCard state={currentState} />
+
+                {/* Legal Moves Breakdown */}
+                <LegalMovesCard state={currentState} />
+
+                {/* Open Files & Pawn Islands */}
+                <FileStructureCard state={currentState} />
+
+                {/* Hanging & Loose Pieces */}
+                <HangingPiecesCard state={currentState} />
+
+                {/* Space & Positional Traits */}
+                <SpaceAndCastlingCard state={currentState} />
+
+                {/* FEN Snapshot Gallery & Quick-Compare */}
+                <PositionVaultCard
+                  currentFen={currentFen}
+                  variant={variant}
+                  defaultLabel={`${openingDetected.eco || 'A00'} · ${openingDetected.name || 'Saved Position'}`}
+                  onLoadSnapshot={loadFenIntoAnalysis}
+                />
               </>
             )}
 
@@ -3659,6 +3955,14 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       </span>
                       <span className="ml-2 font-mono tabular-nums text-[11px] text-emerald-700 dark:text-emerald-400">
                         {dueSrsCards.length} due · {repertoireCards.length} saved
+                        {repertoireCards.length > 0 &&
+                          ` · ${Math.round(
+                            repertoireCards.reduce(
+                              (sum, c) =>
+                                sum + Math.min(100, c.repetitions * 25 + Math.max(0, Math.round((c.easeFactor - 1.3) * 20))),
+                              0
+                            ) / repertoireCards.length
+                          )}% mastery`}
                       </span>
                     </div>
                     {activeSrsCard ? (
@@ -3684,6 +3988,27 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       )
                     )}
                   </div>
+
+                  {/* Direct PGN / SAN Line Importer into Repertoire */}
+                  {!activeSrsCard && (
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={repertoireImportInput}
+                        onChange={(e) => setRepertoireImportInput(e.target.value)}
+                        placeholder="Paste PGN or SAN line (e.g. 1. e4 c5 2. Nf3 d6 3. d4)..."
+                        className="flex-1 px-2.5 py-1.5 rounded-md border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 font-mono text-[11px] text-stone-900 dark:text-zinc-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleImportRepertoireLine}
+                        disabled={!repertoireImportInput.trim()}
+                        className="px-2.5 py-1.5 rounded-md border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-stone-800 dark:text-zinc-100 hover:bg-stone-100 dark:hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap shrink-0"
+                      >
+                        Import Line
+                      </button>
+                    </div>
+                  )}
 
                   {activeSrsCard && (
                     <div className="p-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-emerald-300 dark:border-emerald-800 space-y-2 text-xs">
@@ -3742,10 +4067,14 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   )}
 
                   {!activeSrsCard && repertoireCards.length > 0 && (
-                    <div className="space-y-1 max-h-28 overflow-y-auto thin-scroll">
+                    <div className="space-y-1 max-h-32 overflow-y-auto thin-scroll">
                       {repertoireCards.map((card) => {
                         const isDue = card.nextDueAt <= Date.now();
                         const daysUntil = Math.max(1, Math.ceil((card.nextDueAt - Date.now()) / 86_400_000));
+                        const masteryPct = Math.min(
+                          100,
+                          card.repetitions * 25 + Math.max(0, Math.round((card.easeFactor - 1.3) * 20))
+                        );
                         return (
                           <div
                             key={card.id}
@@ -3762,9 +4091,20 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                               <span className="font-medium">{card.name}</span>
                               <span className="text-stone-400 ml-1">({card.side.toUpperCase()})</span>
                             </button>
+                            <span className="font-mono tabular-nums text-[10px] text-emerald-700 dark:text-emerald-400 shrink-0">
+                              {masteryPct}%
+                            </span>
                             <span className="font-mono text-[10px] text-stone-500 shrink-0">
                               {isDue ? 'Due now' : `In ${daysUntil}d`}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() => handleLoadSrsCardToBoard(card)}
+                              className="px-1.5 py-0.5 rounded border border-stone-200 dark:border-zinc-700 text-[10px] font-semibold text-stone-600 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800 shrink-0"
+                              title="Load line onto Analysis Board"
+                            >
+                              Load
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -4373,6 +4713,94 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Match Highlight Card & PNG Generator */}
+      <MatchHighlightModal
+        open={showHighlightModal}
+        onClose={() => setShowHighlightModal(false)}
+        white="White"
+        black="Black"
+        result="*"
+        variant={variant}
+        timeControl="Analysis"
+        openingName={`${openingDetected.eco} · ${openingDetected.name}`}
+        moves={moves}
+        fens={fens}
+        accuracy={reviewData?.accuracy || null}
+        analyzed={reviewData?.analyzed || null}
+      />
+
+      {/* Compact Sticky One-Handed Portrait Bar (Mobile only) */}
+      <div className="sm:hidden sticky bottom-2 z-30 mx-auto max-w-[540px] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border border-stone-200 dark:border-zinc-800 rounded-xl p-1.5 shadow-lg flex items-center justify-around gap-1">
+        <button
+          type="button"
+          onClick={() => {
+            setAutoReplay(false);
+            setActiveVariation(null);
+            setPly(0);
+          }}
+          disabled={ply === 0 && !activeVariation}
+          className="px-2.5 py-2 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 disabled:opacity-30 text-stone-700 dark:text-zinc-200"
+          title="Start"
+        >
+          <ChevronsLeft className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setAutoReplay(false);
+            setPly((p) => Math.max(0, p - 1));
+          }}
+          disabled={ply === 0}
+          className="px-3 py-2 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 disabled:opacity-30 text-stone-700 dark:text-zinc-200"
+          title="Previous move"
+        >
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setAutoReplay(false);
+            setPly((p) => Math.min(moves.length, p + 1));
+          }}
+          disabled={ply >= moves.length}
+          className="px-3 py-2 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 disabled:opacity-30 text-stone-700 dark:text-zinc-200"
+          title="Next move"
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setAutoReplay(false);
+            setActiveVariation(null);
+            setPly(moves.length);
+          }}
+          disabled={ply >= moves.length}
+          className="px-2.5 py-2 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 disabled:opacity-30 text-stone-700 dark:text-zinc-200"
+          title="End"
+        >
+          <ChevronsRight className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setFlipped((f) => !f)}
+          className="px-2.5 py-2 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-700 dark:text-zinc-200"
+          title="Flip Board"
+        >
+          <ArrowLeftRight className="w-4 h-4" />
+        </button>
+        {moves.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowHighlightModal(true)}
+            className="px-2.5 py-2 rounded-lg bg-emerald-600 text-white"
+            title="Highlight Card"
+          >
+            <Share2 className="w-4 h-4" />
+          </button>
+        )}
+      </div>
     </div>
   );
 };

@@ -120,7 +120,7 @@ export const VISUALIZATION_DRILLS: VisualizationDrill[] = [
   {
     id: 'vis-2',
     title: 'Knight Fork Geometry',
-    fen: '4k3/8/8/8/8/4N3/8/4K2q w - - 0 1',
+    fen: '4k3/8/8/8/8/4N3/6q1/4K3 w - - 0 1',
     moveSequenceSan: ['1. Nf5', 'Qe4+', '2. Ne3'],
     question: 'Is the Black queen still giving check after 2.Ne3?',
     options: [
@@ -151,7 +151,7 @@ export const VISUALIZATION_DRILLS: VisualizationDrill[] = [
   {
     id: 'vis-4',
     title: 'Pawn Promotion Race',
-    fen: '8/3P4/8/8/8/8/4p3/4K2k w - - 0 1',
+    fen: '8/3P4/8/8/8/8/4p3/2K4k w - - 0 1',
     moveSequenceSan: ['1. d8=Q', 'e1=Q+'],
     question: 'After 1...e1=Q+, which side has the newly promoted queen on d8?',
     options: ['White', 'Black', 'Captured on e1', 'Stalemate'],

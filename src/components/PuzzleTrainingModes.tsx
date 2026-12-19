@@ -2,7 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AuthUser, Move, Puzzle, UserPreferences } from '../types/chess';
 import { CURATED_PUZZLES } from '../catalog/puzzlesAndLessons';
 import { VISUALIZATION_DRILLS } from '../catalog/wildModes';
-import { makeMove, moveToUci, parseFen, sanToMove, toFen, uciToMove } from '../engine/chessEngine';
+import {
+  evaluateGameResult,
+  makeMove,
+  moveToUci,
+  parseFen,
+  sanToMove,
+  toFen,
+  uciToMove,
+} from '../engine/chessEngine';
 import { ChessBoard } from './ChessBoard';
 import { soundFX } from '../utils/sound';
 import {
@@ -136,7 +144,12 @@ export const PuzzleTrainingModes: React.FC<PuzzleTrainingModesProps> = ({
     if (duelStatus !== 'active') return;
     const playedUci = moveToUci(mv).toLowerCase();
     const expectedUci = duelCurrentPuzzle.solutionUci[duelStep]?.toLowerCase();
-    if (playedUci !== expectedUci) {
+    const res1 = makeMove(duelBoardState, mv);
+    const term1 = evaluateGameResult(res1.next, []);
+    const isDirectMate = Boolean(
+      term1?.status === 'checkmate' && term1.winner === duelCurrentPuzzle.playerColor
+    );
+    if (playedUci !== expectedUci && !isDirectMate) {
       soundFX.error();
       const nextIdx = (duelIdx + 1) % duelPuzzles.length;
       setDuelIdx(nextIdx);
@@ -144,9 +157,8 @@ export const PuzzleTrainingModes: React.FC<PuzzleTrainingModesProps> = ({
       setDuelFen(duelPuzzles[nextIdx].fen);
       return;
     }
-    const res1 = makeMove(duelBoardState, mv);
     const nextStep = duelStep + 1;
-    if (nextStep >= duelCurrentPuzzle.solutionUci.length) {
+    if (isDirectMate || nextStep >= duelCurrentPuzzle.solutionUci.length) {
       soundFX.victory();
       onPuzzleSolved?.();
       const nextScore = duelScore + 1;
@@ -222,15 +234,19 @@ export const PuzzleTrainingModes: React.FC<PuzzleTrainingModesProps> = ({
     if (blunderFeedback === 'solved') return;
     const played = moveToUci(mv).toLowerCase();
     const expected = currentBlunder.solutionUci[blunderStep]?.toLowerCase();
-    if (played !== expected) {
+    const res1 = makeMove(blunderState, mv);
+    const term1 = evaluateGameResult(res1.next, []);
+    const isDirectMate = Boolean(
+      term1?.status === 'checkmate' && term1.winner === currentBlunder.playerColor
+    );
+    if (played !== expected && !isDirectMate) {
       soundFX.error();
       setBlunderFeedback('wrong');
       updateMastery(currentBlunder.id, -99);
       return;
     }
-    const res1 = makeMove(blunderState, mv);
     const nextStep = blunderStep + 1;
-    if (nextStep >= currentBlunder.solutionUci.length) {
+    if (isDirectMate || nextStep >= currentBlunder.solutionUci.length) {
       soundFX.victory();
       onPuzzleSolved?.();
       updateMastery(currentBlunder.id, 1);
@@ -308,14 +324,18 @@ export const PuzzleTrainingModes: React.FC<PuzzleTrainingModesProps> = ({
     if (!scrambleActive) return;
     const played = moveToUci(mv).toLowerCase();
     const expected = currentScramble.solutionUci[scrambleStep]?.toLowerCase();
-    if (played !== expected) {
+    const res1 = makeMove(scrambleState, mv);
+    const term1 = evaluateGameResult(res1.next, []);
+    const isDirectMate = Boolean(
+      term1?.status === 'checkmate' && term1.winner === currentScramble.playerColor
+    );
+    if (played !== expected && !isDirectMate) {
       soundFX.error();
       setScrambleTimeTenths((t) => Math.max(0, t - 30)); // -3s penalty on mistake
       return;
     }
-    const res1 = makeMove(scrambleState, mv);
     const nextStep = scrambleStep + 1;
-    if (nextStep >= currentScramble.solutionUci.length) {
+    if (isDirectMate || nextStep >= currentScramble.solutionUci.length) {
       soundFX.victory();
       onPuzzleSolved?.();
       const nextScore = scrambleScore + 1;

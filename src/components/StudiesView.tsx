@@ -27,6 +27,17 @@ import {
 } from '../utils/lichessPgn';
 import { ChessBoard } from './ChessBoard';
 import { soundFX } from '../utils/sound';
+import { GAME_TAG_META, loadGameNotesMap } from '../utils/gameNotes';
+import { TimePaceReportCard } from './TimePaceReportCard';
+import { RepertoireStatsCard } from './RepertoireStatsCard';
+import { PersonalRecordsCard } from './PersonalRecordsCard';
+import { TrainingScheduleCard } from './TrainingScheduleCard';
+import { ColorAndLengthCard } from './ColorAndLengthCard';
+import { ChessLawsCard } from './ChessLawsCard';
+import { WisdomCard } from './WisdomCard';
+import { GlossaryCard } from './GlossaryCard';
+import { ChampionsTimelineCard } from './ChampionsTimelineCard';
+import { FamousGamesCard } from './FamousGamesCard';
 import {
   SPACED_REVISION_STUDY_ID,
   build121SpacedRevisionStudy,
@@ -2560,6 +2571,27 @@ export const StudiesView: React.FC<StudiesViewProps> = ({
             </div>
           </div>
 
+          <WisdomCard />
+
+          <GlossaryCard />
+
+          <ChampionsTimelineCard />
+
+          <FamousGamesCard />
+
+          <PersonalRecordsCard games={games} />
+
+          <TrainingScheduleCard />
+
+          <ColorAndLengthCard games={games} />
+
+          <ChessLawsCard />
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <TimePaceReportCard games={games} />
+            <RepertoireStatsCard games={games} />
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Openings Repertoire Breakdown */}
             <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-5 space-y-3">
@@ -2605,29 +2637,59 @@ export const StudiesView: React.FC<StudiesViewProps> = ({
                     No games recorded yet.
                   </p>
                 ) : (
-                  games.map((g) => (
-                    <div
-                      key={g.id}
-                      className="p-2.5 rounded-lg border border-stone-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-stone-900 dark:text-zinc-100 truncate">
-                          {g.white} vs {g.black}
+                  (() => {
+                    const notesMap = loadGameNotesMap();
+                    return games.map((g) => {
+                      const meta = notesMap[g.id];
+                      return (
+                        <div
+                          key={g.id}
+                          className="p-2.5 rounded-lg border border-stone-200 dark:border-zinc-800 space-y-1 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                                {meta?.bookmarked && <span className="text-amber-500 mr-1">★</span>}
+                                {g.white} vs {g.black}
+                              </div>
+                              <div className="text-stone-500 dark:text-zinc-400 font-mono">
+                                {g.result} · {g.variant} · {g.timeControl} · {g.date}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onOpenGameInAnalysis(g)}
+                              className="px-2.5 py-1 rounded bg-emerald-600 text-white font-medium flex items-center gap-1 shrink-0"
+                            >
+                              <Microscope className="w-3.5 h-3.5" />
+                              Analyze
+                            </button>
+                          </div>
+                          {meta && (meta.tags.length > 0 || meta.note) && (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              {meta.tags.map((tid) => {
+                                const info = GAME_TAG_META.find((t) => t.id === tid);
+                                if (!info) return null;
+                                return (
+                                  <span
+                                    key={tid}
+                                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${info.colorClass}`}
+                                  >
+                                    {info.label}
+                                  </span>
+                                );
+                              })}
+                              {meta.note && (
+                                <span className="text-[11px] text-stone-500 dark:text-zinc-400 italic truncate">
+                                  {meta.note}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
-                        <div className="text-stone-500 dark:text-zinc-400 font-mono">
-                          {g.result} · {g.variant} · {g.timeControl} · {g.date}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenGameInAnalysis(g)}
-                        className="px-2.5 py-1 rounded bg-emerald-600 text-white font-medium flex items-center gap-1 shrink-0"
-                      >
-                        <Microscope className="w-3.5 h-3.5" />
-                        Analyze
-                      </button>
-                    </div>
-                  ))
+                      );
+                    });
+                  })()
                 )}
               </div>
             </div>

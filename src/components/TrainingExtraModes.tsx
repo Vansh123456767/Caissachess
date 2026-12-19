@@ -72,8 +72,8 @@ const GM_PROMPTS: GmPositionPrompt[] = [
     fen: 'rn2kb1r/p3qppp/2p2n2/1p2p1B1/2B1P3/1QN5/PPP2PPP/R3K2R w KQkq b6 0 10',
     gmMoveUci: 'c3b5',
     gmSan: 'Nxb5!',
-    runnerUpUci: 'c4b3',
-    runnerUpSan: 'Bb3',
+    runnerUpUci: 'e1c1',
+    runnerUpSan: 'O-O-O',
     explanation:
       'Morphy sacrifices a full knight to blow open lines against Black’s uncastled king and seize the d-file with tempo.',
   },
@@ -193,7 +193,7 @@ const EXTRA_M1_PUZZLES = [
   {
     id: 'm1-c',
     title: 'Knight + Queen Kiss',
-    fen: '5rk1/5ppp/6N1/8/8/4Q3/8/6K1 w - - 0 1',
+    fen: '6k1/5ppp/5N2/8/8/4Q3/8/6K1 w - - 0 1',
     solutionUci: 'e3e8',
     color: 'w' as const,
   },
@@ -333,20 +333,22 @@ export const TrainingExtraModes: React.FC<TrainingExtraModesProps> = ({
     if (!wpRunning || wpFinished) return;
     const uci = moveToUci(mv).toLowerCase();
     const expected = activeWpPuzzle.solutionUci[wpStepIdx]?.toLowerCase();
+    const res1 = makeMove(wpState, mv);
+    const term1 = evaluateGameResult(res1.next, []);
+    const isDirectMate = Boolean(term1?.status === 'checkmate' && term1.winner === activeWpPuzzle.playerColor);
     const nextAttempts = wpAttempts + 1;
     setWpAttempts(nextAttempts);
 
-    if (uci !== expected) {
+    if (uci !== expected && !isDirectMate) {
       soundFX.error();
       setWpStatusMsg(`Not ${moveToSan(wpState, mv)} — keep looking for the forcing line.`);
       return;
     }
 
-    const res1 = makeMove(wpState, mv);
     let nextFen = toFen(res1.next);
     const nextStep = wpStepIdx + 1;
 
-    if (nextStep >= activeWpPuzzle.solutionUci.length) {
+    if (isDirectMate || nextStep >= activeWpPuzzle.solutionUci.length) {
       soundFX.move();
       const nextCorrect = wpCorrect + 1;
       setWpCorrect(nextCorrect);

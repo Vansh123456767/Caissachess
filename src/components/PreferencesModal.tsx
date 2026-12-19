@@ -899,6 +899,20 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
             Progressive Blindfold (Move 10+)
           </label>
 
+          <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={prefs.hapticsEnabled !== false}
+              onChange={(e) => {
+                update({ hapticsEnabled: e.target.checked });
+                soundFX.hapticsEnabled = e.target.checked;
+                if (e.target.checked) soundFX.vibrate([14]);
+              }}
+              className="accent-emerald-600"
+            />
+            Mobile Haptic Vibration
+          </label>
+
           <label
             className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-zinc-300 cursor-pointer"
             title="BOT accounts are excluded from all leaderboards"

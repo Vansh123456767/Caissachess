@@ -34,20 +34,45 @@ import {
   uciToMove,
   VARIANTS,
 } from '../engine/chessEngine';
-import { findBestMove } from '../engine/aiSearch';
+import {
+  computeBoardControlHeatmap,
+  findBestMove,
+  findHangingSquares,
+  findTacticalAlertSquares,
+} from '../engine/aiSearch';
 import { detectOpeningFromMoves } from '../catalog/openings';
 import { BOSS_RUSH_STAGES, OPENING_ROULETTE_PRESETS } from '../catalog/wildModes';
+import { GM_SCENARIOS, type GmScenarioEntry } from '../catalog/gmScenarios';
 import { ChessBoard, QueuedPremove, useResolvedBoardPalette } from './ChessBoard';
+import { ChessPiece } from './ChessPiece';
 import { FullscreenGameOverlay, FullscreenPlayerCardInfo } from './FullscreenGameOverlay';
 import { MaterialStrip } from './MaterialStrip';
+import { MatchHighlightModal } from './MatchHighlightModal';
 import { OtbClockView } from './OtbClockView';
 import { LiveMultiplayerBoard } from './LiveMultiplayerBoard';
 import { ArcadeModesView } from './ArcadeModesView';
+import { WarmupAndTiltPanel } from './WarmupAndTiltPanel';
+import { SessionScorecardCard } from './SessionScorecardCard';
+import { CctChecklistCard } from './CctChecklistCard';
+import { EloGoalCard } from './EloGoalCard';
+import { OpeningSpinnerCard } from './OpeningSpinnerCard';
+import { DailyPlayStreakCard } from './DailyPlayStreakCard';
+import { MatchScoreboardCard } from './MatchScoreboardCard';
+import { RivalTrackerCard } from './RivalTrackerCard';
+import {
+  GAME_TAG_META,
+  loadGameNotesMap,
+  upsertGameNote,
+  type GameNoteRecord,
+  type GameTagId,
+} from '../utils/gameNotes';
 import { announceMove, soundFX } from '../utils/sound';
 import {
   ArrowLeftRight,
   Brain,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Crown,
@@ -57,6 +82,7 @@ import {
   EyeOff,
   Flag,
   Flame,
+  GraduationCap,
   Handshake,
   History,
   Layers,
@@ -70,10 +96,15 @@ import {
   Plus,
   RotateCcw,
   Send,
+  Share2,
+  ShieldAlert,
   Shuffle,
   Sparkles,
+  Star,
+  StickyNote,
   Swords,
   Trash2,
+  Trophy,
 } from 'lucide-react';
 
 interface PlayViewProps {
@@ -113,10 +144,22 @@ interface PlayViewProps {
     fens?: string[];
     moveTimesMs?: number[];
     variant: ChessVariant;
+    autoMistakeDrill?: boolean;
   }) => void;
 }
 
-type PlaySubTab = 'quick' | 'live' | 'variants' | 'boss' | 'arcade' | 'correspondence' | 'simul' | 'clock';
+type PlaySubTab =
+  | 'quick'
+  | 'live'
+  | 'variants'
+  | 'boss'
+  | 'gm-scenarios'
+  | 'arcade'
+  | 'correspondence'
+  | 'simul'
+  | 'clock';
+
+const GM_SCENARIOS_KEY = 'caissa_gm_scenarios_v1';
 
 interface HandicapPreset {
   id: 'none' | 'pawn' | 'knight' | 'rook' | 'queen';
@@ -230,10 +273,24 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [awaitingDuckPlacement, setAwaitingDuckPlacement] = useState<boolean>(false);
   const [brainPieceCall, setBrainPieceCall] = useState<PieceType | null>(null);
   const [activeBossId, setActiveBossId] = useState<string | null>(null);
+  const [activeGmScenario, setActiveGmScenario] = useState<GmScenarioEntry | null>(null);
+  const [clearedGmScenarios, setClearedGmScenarios] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(GM_SCENARIOS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [threatRadarOn, setThreatRadarOn] = useState<boolean>(false);
+  const [showHighlightModal, setShowHighlightModal] = useState<boolean>(false);
   const [finisherBanner, setFinisherBanner] = useState<string | null>(null);
   const [vsSplashVisible, setVsSplashVisible] = useState<boolean>(false);
   const [voiceListening, setVoiceListening] = useState<boolean>(false);
   const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
+  const moveStripTouchRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (initialChallengeRoomId || initialSpectateRoomId) {
@@ -304,6 +361,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [archiveSearch, setArchiveSearch] = useState('');
   const [archiveResultFilter, setArchiveResultFilter] = useState<'all' | '1-0' | '0-1' | '1/2-1/2'>('all');
   const [archiveVariantFilter, setArchiveVariantFilter] = useState<'all' | ChessVariant>('all');
+  const [archiveTagFilter, setArchiveTagFilter] = useState<'all' | 'bookmarked' | GameTagId>('all');
+  const [gameNotesMap, setGameNotesMap] = useState<Record<string, GameNoteRecord>>(() =>
+    loadGameNotesMap()
+  );
+  const [editingNoteGameId, setEditingNoteGameId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState<string>('');
   const [simulHostBonusMin, setSimulHostBonusMin] = useState<number>(5);
   const [simulRatingCap, setSimulRatingCap] = useState<number>(2400);
   const [simulQueuePaused, setSimulQueuePaused] = useState<boolean>(false);
@@ -403,7 +466,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const startNewGame = (
     variantOverride?: ChessVariant,
     forceColor?: PieceColor,
-    customSeek?: { tcId?: string; skill?: number; rated?: boolean; label?: string; fenOverride?: string; bossId?: string }
+    customSeek?: {
+      tcId?: string;
+      skill?: number;
+      rated?: boolean;
+      label?: string;
+      fenOverride?: string;
+      bossId?: string;
+      gmScenario?: GmScenarioEntry | null;
+    }
   ) => {
     const v = variantOverride || selectedVariant;
     const tc = customSeek?.tcId
@@ -453,6 +524,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     ]);
     lowTimeWarnedRef.current = { w: false, b: false };
     setActiveBossId(customSeek?.bossId || null);
+    setActiveGmScenario(customSeek?.gmScenario ?? null);
     setFinisherBanner(null);
     setDuckSquare(null);
     setAwaitingDuckPlacement(false);
@@ -548,6 +620,36 @@ export const PlayView: React.FC<PlayViewProps> = ({
         disableForReducedMotion: true,
         colors: ['#10b981', '#f59e0b', '#fbbf24', '#38bdf8', '#a855f7'],
       });
+    }
+    if (activeGmScenario) {
+      const gmSuccess =
+        activeGmScenario.goal === 'win'
+          ? res.winner === activeGmScenario.side
+          : res.winner === activeGmScenario.side || res.winner === 'draw';
+      if (gmSuccess) {
+        setFinisherBanner(`GM Challenge Cleared: ${activeGmScenario.title}!`);
+        confetti({
+          particleCount: 80,
+          spread: 75,
+          origin: { y: 0.55 },
+          disableForReducedMotion: true,
+          colors: ['#10b981', '#f59e0b', '#fbbf24', '#38bdf8'],
+        });
+        if (!clearedGmScenarios.includes(activeGmScenario.id)) {
+          const nextCleared = [...clearedGmScenarios, activeGmScenario.id];
+          setClearedGmScenarios(nextCleared);
+          try {
+            window.localStorage.setItem(GM_SCENARIOS_KEY, JSON.stringify(nextCleared));
+          } catch {
+            // ignore
+          }
+          onArcadeReward?.(
+            activeGmScenario.rewardXp,
+            activeGmScenario.rewardCoins,
+            `Beat GM: ${activeGmScenario.title}`
+          );
+        }
+      }
     }
     onGameCompleted(record, {
       isWild: hasWild,
@@ -868,6 +970,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setFens(fens.slice(0, newLen + 1));
     setPosKeys(posKeys.slice(0, newLen + 1));
     setViewPly(null);
+    if (handAndBrain) {
+      setBrainPieceCall(null);
+    }
   };
 
   const handleGiveMoreTime = () => {
@@ -1330,6 +1435,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
             ['live', 'Live 1v1 & Friends'],
             ['variants', '8 Variants'],
             ['boss', 'Boss Rush'],
+            ['gm-scenarios', 'Beat the GM'],
             ['arcade', 'Arcade & 4P'],
             ['correspondence', 'Correspondence'],
             ['simul', 'Simul'],
@@ -1487,6 +1593,94 @@ export const PlayView: React.FC<PlayViewProps> = ({
         </div>
       )}
 
+      {/* ==================== BEAT THE GM HISTORICAL CHALLENGES ==================== */}
+      {subTab === 'gm-scenarios' && (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-stone-900 dark:text-zinc-100 flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-amber-500" />
+                Beat the GM Turning Points ({clearedGmScenarios.length}/{GM_SCENARIOS.length} Cleared)
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-zinc-400 mt-0.5">
+                Step into legendary grandmaster critical positions and convert or defend against the engine to earn XP &amp; Coins.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {GM_SCENARIOS.map((sc) => {
+              const cleared = clearedGmScenarios.includes(sc.id);
+              return (
+                <div
+                  key={sc.id}
+                  className={`rounded-xl border p-4 space-y-3 flex flex-col justify-between ${
+                    cleared
+                      ? 'border-emerald-500/50 bg-emerald-50/40 dark:bg-emerald-950/15'
+                      : 'border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900'
+                  }`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] font-mono text-stone-500 dark:text-zinc-400">
+                          {sc.year} · {sc.matchLabel}
+                        </div>
+                        <h3 className="text-sm font-bold text-stone-900 dark:text-zinc-100 mt-0.5">
+                          {sc.title}
+                        </h3>
+                      </div>
+                      {cleared && (
+                        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1 shrink-0">
+                          <Check className="w-3.5 h-3.5" />
+                          Cleared
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-stone-600 dark:text-zinc-400">{sc.tagline}</p>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-stone-500 dark:text-zinc-400">
+                      <span>Play as {sc.side === 'w' ? 'White' : 'Black'}</span>
+                      <span>·</span>
+                      <span>Goal: {sc.goal === 'win' ? 'Win' : 'Hold Draw'}</span>
+                      <span>·</span>
+                      <span>GM {sc.elo}</span>
+                    </div>
+                    <div className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-md px-2.5 py-1.5">
+                      Coach Hint: {sc.hint} (Key idea: <span className="font-mono font-semibold">{sc.gmBestSan}</span>)
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-stone-100 dark:border-zinc-800">
+                    <span className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                      +{sc.rewardXp} XP · +{sc.rewardCoins} Coins
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpponentMode('ai');
+                        setSubTab('quick');
+                        startNewGame('standard', sc.side, {
+                          tcId: '10+0',
+                          skill: sc.skillLevel,
+                          rated: false,
+                          label: sc.matchLabel,
+                          fenOverride: sc.startFen,
+                          gmScenario: sc,
+                        });
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <Swords className="w-3.5 h-3.5" />
+                      {cleared ? 'Replay Position' : 'Play Turning Point'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* ==================== ARCADE & 4-PLAYER MODES ==================== */}
       {subTab === 'arcade' && (
         <ArcadeModesView prefs={prefs} onArcadeReward={onArcadeReward} />
@@ -1550,14 +1744,24 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </div>
             )}
             {gameActive && !gameResult && handAndBrain && brainPieceCall && !awaitingDuckPlacement && (
-              <div className="w-full max-w-[540px] px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-xs font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
-                <Brain className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>
-                  Brain says: Move a{' '}
-                  <strong className="uppercase">
-                    {({ p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' } as Record<PieceType, string>)[brainPieceCall]}
-                  </strong>
-                </span>
+              <div className="w-full max-w-[540px] px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-xs font-semibold text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Brain className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    {opponentMode === 'local'
+                      ? `${boardState.turn === 'w' ? 'White' : 'Black'} Brain says: Move a `
+                      : 'Brain says: Move a '}
+                    <strong className="uppercase">
+                      {({ p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' } as Record<PieceType, string>)[brainPieceCall]}
+                    </strong>
+                  </span>
+                </div>
+                <ChessPiece
+                  color={boardState.turn}
+                  type={brainPieceCall}
+                  pieceSet={prefs.pieceSet}
+                  className="w-5 h-5 shrink-0"
+                />
               </div>
             )}
 
@@ -1569,44 +1773,51 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </div>
             )}
 
-            {!fullScreenGame && (
-              <ChessBoard
-                state={displayedState}
-                onMove={viewPly === null ? applyPlayerOrAiMove : undefined}
-                flipped={flipped}
-                interactive={gameActive && !gameResult && viewPly === null}
-                allowedColor={opponentMode === 'local' ? 'both' : userColor}
-                boardTheme={prefs.boardTheme}
-                boardBorder={prefs.boardBorder}
-                pieceSet={prefs.pieceSet}
-                showCoordinates={prefs.showCoordinates}
-                highlightLegal={prefs.highlightLegalMoves}
-                showLastMove={prefs.showLastMove !== false}
-                pieceScale={prefs.pieceScale || 'normal'}
-                autoQueen={prefs.autoQueen}
-                confirmMove={prefs.confirmMove}
-                moveMethod={prefs.moveMethod}
-                keyboardCursorEnabled={prefs.keyboardCursor}
-                boardFx={prefs.boardFx !== false}
-                blindfold={blindfoldMode || !!prefs.blindfoldPieces || (!!prefs.progressiveBlindfold && moves.length >= 20)}
-                blindfoldMode={blindfoldMode ? 'all' : prefs.blindfoldMode}
-                board3d={prefs.board3d}
-                castlingStyle={prefs.castlingStyle}
-                screenReaderMode={prefs.screenReaderMode}
-                premoveQueue={opponentMode === 'ai' && premovesEnabled ? premoveQueue : []}
-                onPremoveQueueChange={opponentMode === 'ai' && premovesEnabled ? setPremoveQueue : undefined}
-                lastMove={activeLastMove}
-                fogVisibleSquares={fogVisibleSquares}
-                duckSquare={duckChess ? duckSquare : null}
-                awaitingDuckPlacement={awaitingDuckPlacement}
-                onDuckPlace={(sq) => {
-                  setDuckSquare(sq);
-                  setAwaitingDuckPlacement(false);
-                  soundFX.move();
-                }}
-                restrictedPieceType={handAndBrain ? brainPieceCall : null}
-              />
-            )}
+            {!fullScreenGame && (() => {
+              const threatRadarAllowed = !isRated || opponentMode === 'local';
+              const activeThreatRadar = threatRadarOn && threatRadarAllowed && !fogOfWar;
+              return (
+                <ChessBoard
+                  state={displayedState}
+                  onMove={viewPly === null ? applyPlayerOrAiMove : undefined}
+                  flipped={flipped}
+                  interactive={gameActive && !gameResult && viewPly === null}
+                  allowedColor={opponentMode === 'local' ? 'both' : userColor}
+                  boardTheme={prefs.boardTheme}
+                  boardBorder={prefs.boardBorder}
+                  pieceSet={prefs.pieceSet}
+                  showCoordinates={prefs.showCoordinates}
+                  highlightLegal={prefs.highlightLegalMoves}
+                  showLastMove={prefs.showLastMove !== false}
+                  pieceScale={prefs.pieceScale || 'normal'}
+                  autoQueen={prefs.autoQueen}
+                  confirmMove={prefs.confirmMove}
+                  moveMethod={prefs.moveMethod}
+                  keyboardCursorEnabled={prefs.keyboardCursor}
+                  boardFx={prefs.boardFx !== false}
+                  blindfold={blindfoldMode || !!prefs.blindfoldPieces || (!!prefs.progressiveBlindfold && moves.length >= 20)}
+                  blindfoldMode={blindfoldMode ? 'all' : prefs.blindfoldMode}
+                  board3d={prefs.board3d}
+                  castlingStyle={prefs.castlingStyle}
+                  screenReaderMode={prefs.screenReaderMode}
+                  premoveQueue={opponentMode === 'ai' && premovesEnabled ? premoveQueue : []}
+                  onPremoveQueueChange={opponentMode === 'ai' && premovesEnabled ? setPremoveQueue : undefined}
+                  lastMove={activeLastMove}
+                  fogVisibleSquares={fogVisibleSquares}
+                  controlHeatmap={activeThreatRadar ? computeBoardControlHeatmap(displayedState) : undefined}
+                  hangingSquares={activeThreatRadar ? findHangingSquares(displayedState) : undefined}
+                  threatRadar={activeThreatRadar ? findTacticalAlertSquares(displayedState) : undefined}
+                  duckSquare={duckChess ? duckSquare : null}
+                  awaitingDuckPlacement={awaitingDuckPlacement}
+                  onDuckPlace={(sq) => {
+                    setDuckSquare(sq);
+                    setAwaitingDuckPlacement(false);
+                    soundFX.move();
+                  }}
+                  restrictedPieceType={handAndBrain ? brainPieceCall : null}
+                />
+              );
+            })()}
 
             <FullscreenGameOverlay
               open={fullScreenGame}
@@ -1667,6 +1878,29 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     }
                   : undefined
               }
+              onRetryMistakes={
+                gameResult && moves.length > 0
+                  ? () => {
+                      setFullScreenGame(false);
+                      onSendToAnalysis({
+                        fen: initialFenRef.current,
+                        moves,
+                        fens,
+                        moveTimesMs,
+                        variant: boardState.variant,
+                        autoMistakeDrill: true,
+                      });
+                    }
+                  : undefined
+              }
+              onShareHighlight={
+                gameResult && moves.length > 0
+                  ? () => {
+                      setFullScreenGame(false);
+                      setShowHighlightModal(true);
+                    }
+                  : undefined
+              }
               topPlayer={buildFullscreenPlayerInfo(topSide)}
               bottomPlayer={buildFullscreenPlayerInfo(bottomSide)}
               displayedState={displayedState}
@@ -1709,45 +1943,52 @@ export const PlayView: React.FC<PlayViewProps> = ({
               onFlipBoard={() => setFlipped((f) => !f)}
               onStartOrRematch={() => startNewGame()}
               startOrRematchLabel={gameResult ? 'Play Rematch' : 'Start Game'}
-              renderBoard={(px) => (
-                <ChessBoard
-                  state={displayedState}
-                  onMove={viewPly === null ? applyPlayerOrAiMove : undefined}
-                  flipped={flipped}
-                  interactive={gameActive && !gameResult && viewPly === null}
-                  allowedColor={opponentMode === 'local' ? 'both' : userColor}
-                  boardTheme={prefs.boardTheme}
-                  boardBorder={prefs.boardBorder}
-                  pieceSet={prefs.pieceSet}
-                  showCoordinates={prefs.showCoordinates}
-                  highlightLegal={prefs.highlightLegalMoves}
-                  showLastMove={prefs.showLastMove !== false}
-                  pieceScale={prefs.pieceScale || 'normal'}
-                  autoQueen={prefs.autoQueen}
-                  confirmMove={prefs.confirmMove}
-                  moveMethod={prefs.moveMethod}
-                  keyboardCursorEnabled={prefs.keyboardCursor}
-                  boardFx={prefs.boardFx !== false}
-                  blindfold={blindfoldMode || !!prefs.blindfoldPieces || (!!prefs.progressiveBlindfold && moves.length >= 20)}
-                  blindfoldMode={blindfoldMode ? 'all' : prefs.blindfoldMode}
-                  board3d={prefs.board3d}
-                  boardPxSize={px}
-                  castlingStyle={prefs.castlingStyle}
-                  screenReaderMode={prefs.screenReaderMode}
-                  premoveQueue={opponentMode === 'ai' && premovesEnabled ? premoveQueue : []}
-                  onPremoveQueueChange={opponentMode === 'ai' && premovesEnabled ? setPremoveQueue : undefined}
-                  lastMove={activeLastMove}
-                  fogVisibleSquares={fogVisibleSquares}
-                  duckSquare={duckChess ? duckSquare : null}
-                  awaitingDuckPlacement={awaitingDuckPlacement}
-                  onDuckPlace={(sq) => {
-                    setDuckSquare(sq);
-                    setAwaitingDuckPlacement(false);
-                    soundFX.move();
-                  }}
-                  restrictedPieceType={handAndBrain ? brainPieceCall : null}
-                />
-              )}
+              renderBoard={(px) => {
+                const threatRadarAllowed = !isRated || opponentMode === 'local';
+                const activeThreatRadar = threatRadarOn && threatRadarAllowed && !fogOfWar;
+                return (
+                  <ChessBoard
+                    state={displayedState}
+                    onMove={viewPly === null ? applyPlayerOrAiMove : undefined}
+                    flipped={flipped}
+                    interactive={gameActive && !gameResult && viewPly === null}
+                    allowedColor={opponentMode === 'local' ? 'both' : userColor}
+                    boardTheme={prefs.boardTheme}
+                    boardBorder={prefs.boardBorder}
+                    pieceSet={prefs.pieceSet}
+                    showCoordinates={prefs.showCoordinates}
+                    highlightLegal={prefs.highlightLegalMoves}
+                    showLastMove={prefs.showLastMove !== false}
+                    pieceScale={prefs.pieceScale || 'normal'}
+                    autoQueen={prefs.autoQueen}
+                    confirmMove={prefs.confirmMove}
+                    moveMethod={prefs.moveMethod}
+                    keyboardCursorEnabled={prefs.keyboardCursor}
+                    boardFx={prefs.boardFx !== false}
+                    blindfold={blindfoldMode || !!prefs.blindfoldPieces || (!!prefs.progressiveBlindfold && moves.length >= 20)}
+                    blindfoldMode={blindfoldMode ? 'all' : prefs.blindfoldMode}
+                    board3d={prefs.board3d}
+                    boardPxSize={px}
+                    castlingStyle={prefs.castlingStyle}
+                    screenReaderMode={prefs.screenReaderMode}
+                    premoveQueue={opponentMode === 'ai' && premovesEnabled ? premoveQueue : []}
+                    onPremoveQueueChange={opponentMode === 'ai' && premovesEnabled ? setPremoveQueue : undefined}
+                    lastMove={activeLastMove}
+                    fogVisibleSquares={fogVisibleSquares}
+                    controlHeatmap={activeThreatRadar ? computeBoardControlHeatmap(displayedState) : undefined}
+                    hangingSquares={activeThreatRadar ? findHangingSquares(displayedState) : undefined}
+                    threatRadar={activeThreatRadar ? findTacticalAlertSquares(displayedState) : undefined}
+                    duckSquare={duckChess ? duckSquare : null}
+                    awaitingDuckPlacement={awaitingDuckPlacement}
+                    onDuckPlace={(sq) => {
+                      setDuckSquare(sq);
+                      setAwaitingDuckPlacement(false);
+                      soundFX.move();
+                    }}
+                    restrictedPieceType={handAndBrain ? brainPieceCall : null}
+                  />
+                );
+              }}
               belowBoardNotice={
                 <>
                   {gameActive && !gameResult && awaitingDuckPlacement && (
@@ -1756,11 +1997,22 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     </div>
                   )}
                   {gameActive && !gameResult && handAndBrain && brainPieceCall && !awaitingDuckPlacement && (
-                    <div className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
-                      Brain says: Move a{' '}
-                      <strong className="uppercase">
-                        {({ p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' } as Record<PieceType, string>)[brainPieceCall]}
-                      </strong>
+                    <div className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-xs font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                      <Brain className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>
+                        {opponentMode === 'local'
+                          ? `${boardState.turn === 'w' ? 'White' : 'Black'} Brain says: Move a `
+                          : 'Brain says: Move a '}
+                        <strong className="uppercase">
+                          {({ p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' } as Record<PieceType, string>)[brainPieceCall]}
+                        </strong>
+                      </span>
+                      <ChessPiece
+                        color={boardState.turn}
+                        type={brainPieceCall}
+                        pieceSet={prefs.pieceSet}
+                        className="w-4 h-4 shrink-0"
+                      />
                     </div>
                   )}
                 </>
@@ -1822,6 +2074,39 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
           {/* Right Panel: Setup or Active Controls + Move List */}
           <div className="lg:col-span-5 space-y-5">
+            {!zenMode && (
+              <WarmupAndTiltPanel
+                games={games}
+                onSwitchToCasual={() => setIsRated(false)}
+                onRetryLastMistakes={(g) =>
+                  onSendToAnalysis({
+                    moves: g.moves,
+                    fens: g.fens,
+                    moveTimesMs: g.moveTimesMs,
+                    variant: g.variant,
+                    autoMistakeDrill: true,
+                  })
+                }
+              />
+            )}
+            {!zenMode && games.length > 0 && (
+              <SessionScorecardCard games={games} />
+            )}
+            {!zenMode && (
+              <CctChecklistCard plyCount={moves.length} />
+            )}
+            {!zenMode && (
+              <EloGoalCard userRatings={userRatings} />
+            )}
+            {!zenMode && (
+              <OpeningSpinnerCard />
+            )}
+            {!zenMode && (
+              <DailyPlayStreakCard games={games} />
+            )}
+            {!zenMode && (
+              <MatchScoreboardCard />
+            )}
             {subTab === 'variants' && !zenMode && (
               <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-3">
                 <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
@@ -2516,6 +2801,35 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       <Microscope className="w-3.5 h-3.5" />
                       Analyze
                     </button>
+                    {moves.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSendToAnalysis({
+                              fen: initialFenRef.current,
+                              moves,
+                              fens,
+                              moveTimesMs,
+                              variant: boardState.variant,
+                              autoMistakeDrill: true,
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-emerald-600/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        >
+                          <GraduationCap className="w-3.5 h-3.5" />
+                          Retry Mistakes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowHighlightModal(true)}
+                          className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-stone-800 dark:text-zinc-100 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          Highlight Card
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
                 {autoRematchSec !== null && (
@@ -2535,8 +2849,28 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </div>
             )}
 
-            {/* Move List & Match Controls */}
-            <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-3">
+            {/* Move List & Match Controls (supports horizontal swipe left/right on mobile) */}
+            <div
+              className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-3 touch-pan-y"
+              onTouchStart={(e) => {
+                const t = e.touches[0];
+                if (t) moveStripTouchRef.current = { x: t.clientX, y: t.clientY };
+              }}
+              onTouchEnd={(e) => {
+                const start = moveStripTouchRef.current;
+                moveStripTouchRef.current = null;
+                const t = e.changedTouches[0];
+                if (!start || !t || moves.length === 0) return;
+                const dx = t.clientX - start.x;
+                const dy = t.clientY - start.y;
+                if (Math.abs(dx) < 44 || Math.abs(dx) < Math.abs(dy) * 1.35) return;
+                if (dx < 0) {
+                  setViewPly((vp) => (vp === null ? null : vp + 1 >= moves.length ? null : vp + 1));
+                } else {
+                  setViewPly((vp) => Math.max(0, (vp === null ? moves.length : vp) - 1));
+                }
+              }}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-stone-600 dark:text-zinc-400">
                   Move List ({moves.length} plies)
@@ -2570,6 +2904,28 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   >
                     {blindfoldMode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
+                  {(() => {
+                    const threatRadarAllowed = !isRated || opponentMode === 'local';
+                    return (
+                      <button
+                        type="button"
+                        disabled={!threatRadarAllowed || fogOfWar}
+                        onClick={() => setThreatRadarOn((t) => !t)}
+                        className={`p-1.5 rounded hover:bg-stone-100 dark:hover:bg-zinc-800 disabled:opacity-35 ${
+                          threatRadarOn && threatRadarAllowed && !fogOfWar
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-stone-600 dark:text-zinc-400'
+                        }`}
+                        title={
+                          !threatRadarAllowed
+                            ? 'Threat Radar disabled during rated AI games (switch to Casual or Local 2P)'
+                            : 'Toggle Threat Radar (pins, forks, hanging pieces & square control)'
+                        }
+                      >
+                        <ShieldAlert className="w-4 h-4" />
+                      </button>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => setFlipped((f) => !f)}
@@ -2902,18 +3258,43 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </div>
             )}
 
-            {/* Advanced Game Archive Search Matrix + Bulk Export */}
+            {/* Advanced Game Archive Search Matrix + Bulk Export + Personal Notes/Tags */}
             {!zenMode && games.length > 0 && (() => {
               const q = archiveSearch.trim().toLowerCase();
               const filteredGames = games.filter((g) => {
                 if (archiveResultFilter !== 'all' && g.result !== archiveResultFilter) return false;
                 if (archiveVariantFilter !== 'all' && g.variant !== archiveVariantFilter) return false;
+                const meta = gameNotesMap[g.id];
+                if (archiveTagFilter === 'bookmarked' && !meta?.bookmarked) return false;
+                if (
+                  archiveTagFilter !== 'all' &&
+                  archiveTagFilter !== 'bookmarked' &&
+                  !meta?.tags?.includes(archiveTagFilter)
+                ) {
+                  return false;
+                }
                 if (q) {
-                  const hay = `${g.white} ${g.black} ${g.openingName || ''} ${g.openingEco || ''} ${g.timeControl}`.toLowerCase();
+                  const hay = `${g.white} ${g.black} ${g.openingName || ''} ${g.openingEco || ''} ${g.timeControl} ${meta?.note || ''}`.toLowerCase();
                   if (!hay.includes(q)) return false;
                 }
                 return true;
               });
+              const toggleBookmark = (gameId: string) => {
+                const cur = gameNotesMap[gameId];
+                const next = upsertGameNote(gameNotesMap, gameId, { bookmarked: !cur?.bookmarked });
+                setGameNotesMap(next);
+              };
+              const toggleTag = (gameId: string, tagId: GameTagId) => {
+                const cur = gameNotesMap[gameId]?.tags || [];
+                const nextTags = cur.includes(tagId)
+                  ? cur.filter((t) => t !== tagId)
+                  : [...cur, tagId];
+                setGameNotesMap(upsertGameNote(gameNotesMap, gameId, { tags: nextTags }));
+              };
+              const saveNote = (gameId: string) => {
+                setGameNotesMap(upsertGameNote(gameNotesMap, gameId, { note: noteDraft.trim() }));
+                setEditingNoteGameId(null);
+              };
               const triggerBulkDownload = (ext: 'pgn' | 'ndjson') => {
                 const payload =
                   ext === 'pgn' ? exportGamesBulkPgn(filteredGames) : exportGamesBulkNdjson(filteredGames);
@@ -2951,13 +3332,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       </button>
                     </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     <input
                       type="text"
                       value={archiveSearch}
                       onChange={(e) => setArchiveSearch(e.target.value)}
-                      placeholder="Opponent / opening..."
-                      className="col-span-1 px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-[11px]"
+                      placeholder="Search / note..."
+                      className="px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-[11px]"
                     />
                     <select
                       value={archiveResultFilter}
@@ -2981,41 +3362,150 @@ export const PlayView: React.FC<PlayViewProps> = ({
                         </option>
                       ))}
                     </select>
+                    <select
+                      value={archiveTagFilter}
+                      onChange={(e) => setArchiveTagFilter(e.target.value as 'all' | 'bookmarked' | GameTagId)}
+                      className="px-1.5 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 text-[11px]"
+                    >
+                      <option value="all">All Tags</option>
+                      <option value="bookmarked">Bookmarked</option>
+                      {GAME_TAG_META.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <div className="space-y-1.5 max-h-44 overflow-y-auto thin-scroll">
-                    {filteredGames.slice(0, 10).map((g) => (
-                      <div
-                        key={g.id}
-                        className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-100 dark:border-zinc-800 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-stone-900 dark:text-zinc-100 truncate">
-                            {g.white} vs {g.black}
-                          </div>
-                          <div className="text-[11px] font-mono text-stone-500 dark:text-zinc-400 truncate">
-                            {g.result} · {g.timeControl} · {g.openingName || g.variant}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSendToAnalysis({
-                              moves: g.moves,
-                              fens: g.fens,
-                              moveTimesMs: g.moveTimesMs,
-                              variant: g.variant,
-                            })
-                          }
-                          className="px-2.5 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap shrink-0"
+                  <div className="space-y-1.5 max-h-60 overflow-y-auto thin-scroll">
+                    {filteredGames.slice(0, 12).map((g) => {
+                      const meta = gameNotesMap[g.id];
+                      const isEditing = editingNoteGameId === g.id;
+                      return (
+                        <div
+                          key={g.id}
+                          className="px-2.5 py-2 rounded-lg bg-stone-50 dark:bg-zinc-950 border border-stone-100 dark:border-zinc-800 text-xs space-y-1.5"
                         >
-                          Analyze
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => toggleBookmark(g.id)}
+                                title={meta?.bookmarked ? 'Remove bookmark' : 'Bookmark game'}
+                                className="shrink-0 text-stone-400 hover:text-amber-500 transition-colors"
+                              >
+                                <Star
+                                  className={`w-3.5 h-3.5 ${
+                                    meta?.bookmarked
+                                      ? 'fill-amber-400 text-amber-500'
+                                      : ''
+                                  }`}
+                                />
+                              </button>
+                              <div className="min-w-0">
+                                <div className="font-medium text-stone-900 dark:text-zinc-100 truncate">
+                                  {g.white} vs {g.black}
+                                </div>
+                                <div className="text-[11px] font-mono text-stone-500 dark:text-zinc-400 truncate">
+                                  {g.result} · {g.timeControl} · {g.openingName || g.variant}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isEditing) {
+                                    setEditingNoteGameId(null);
+                                  } else {
+                                    setEditingNoteGameId(g.id);
+                                    setNoteDraft(meta?.note || '');
+                                  }
+                                }}
+                                title="Edit personal note & tags"
+                                className={`p-1 rounded border transition-colors ${
+                                  meta?.note || meta?.tags?.length
+                                    ? 'border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30'
+                                    : 'border-stone-200 dark:border-zinc-700 text-stone-500 dark:text-zinc-400 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                                }`}
+                              >
+                                <StickyNote className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSendToAnalysis({
+                                    moves: g.moves,
+                                    fens: g.fens,
+                                    moveTimesMs: g.moveTimesMs,
+                                    variant: g.variant,
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap shrink-0"
+                              >
+                                Analyze
+                              </button>
+                            </div>
+                          </div>
+                          {meta?.note && !isEditing && (
+                            <div className="text-[11px] text-stone-600 dark:text-zinc-400 italic truncate pl-5">
+                              {meta.note}
+                            </div>
+                          )}
+                          {isEditing && (
+                            <div className="pt-1.5 border-t border-stone-200/70 dark:border-zinc-800 space-y-1.5">
+                              <div className="flex flex-wrap gap-1">
+                                {GAME_TAG_META.map((tag) => {
+                                  const active = Boolean(meta?.tags?.includes(tag.id));
+                                  return (
+                                    <button
+                                      key={tag.id}
+                                      type="button"
+                                      onClick={() => toggleTag(g.id, tag.id)}
+                                      className={`px-2 py-0.5 rounded border text-[10px] font-semibold transition-colors ${
+                                        active
+                                          ? tag.colorClass
+                                          : 'border-stone-200 dark:border-zinc-700 text-stone-500 dark:text-zinc-400 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                                      }`}
+                                    >
+                                      {tag.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={noteDraft}
+                                  onChange={(e) => setNoteDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') saveNote(g.id);
+                                  }}
+                                  placeholder="Key lesson, missed tactic, or opening note..."
+                                  className="flex-1 px-2 py-1 rounded border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => saveNote(g.id)}
+                                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shrink-0"
+                                >
+                                  Save
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               );
             })()}
+            {!zenMode && games.length > 0 && (
+              <RivalTrackerCard
+                games={games}
+                onFilterByOpponent={(name) => setArchiveSearch(name)}
+              />
+            )}
           </div>
         </div>
       )}
@@ -3389,6 +3879,107 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Shareable Match Highlight Card & PNG Generator */}
+      <MatchHighlightModal
+        open={showHighlightModal}
+        onClose={() => setShowHighlightModal(false)}
+        white={opponentMode === 'local' ? 'White (Local)' : userColor === 'w' ? prefs.username : opponentLabel || `Caissa Bot (L${skillLevel})`}
+        black={opponentMode === 'local' ? 'Black (Local)' : userColor === 'b' ? prefs.username : opponentLabel || `Caissa Bot (L${skillLevel})`}
+        whiteElo={userColor === 'w' ? currentUserElo : 750 + skillLevel * 200}
+        blackElo={userColor === 'b' ? currentUserElo : 750 + skillLevel * 200}
+        result={gameResult ? (gameResult.winner === 'w' ? '1-0' : gameResult.winner === 'b' ? '0-1' : '1/2-1/2') : '*'}
+        reason={gameResult?.reason}
+        variant={boardState.variant}
+        timeControl={timeControl.label}
+        openingName={detectOpeningFromMoves(moves.map((m) => m.san || '')).name}
+        moves={moves}
+        fens={fens}
+      />
+
+      {/* Compact Sticky One-Handed Portrait Bar (Mobile only) */}
+      {(subTab === 'quick' || subTab === 'variants') && (
+        <div className="sm:hidden sticky bottom-2 z-30 mx-auto max-w-[540px] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border border-stone-200 dark:border-zinc-800 rounded-xl p-1.5 shadow-lg flex items-center justify-around gap-1">
+          <button
+            type="button"
+            disabled={moves.length === 0 || viewPly === 0}
+            onClick={() =>
+              setViewPly((vp) => Math.max(0, (vp === null ? moves.length : vp) - 1))
+            }
+            className="px-3 py-2 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 disabled:opacity-30 text-stone-700 dark:text-zinc-200"
+            title="Previous move"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            disabled={viewPly === null}
+            onClick={() =>
+              setViewPly((vp) => (vp === null ? null : vp + 1 >= moves.length ? null : vp + 1))
+            }
+            className="px-3 py-2 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 disabled:opacity-30 text-stone-700 dark:text-zinc-200"
+            title="Next move"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setFlipped((f) => !f)}
+            className="px-3 py-2 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-700 dark:text-zinc-200"
+            title="Flip Board"
+          >
+            <ArrowLeftRight className="w-4 h-4" />
+          </button>
+          {(!isRated || opponentMode === 'local') && !fogOfWar && (
+            <button
+              type="button"
+              onClick={() => setThreatRadarOn((t) => !t)}
+              className={`px-3 py-2 rounded-lg ${
+                threatRadarOn
+                  ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
+                  : 'hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-700 dark:text-zinc-200'
+              }`}
+              title="Toggle Threat Radar"
+            >
+              <ShieldAlert className="w-4 h-4" />
+            </button>
+          )}
+          {gameActive && !gameResult ? (
+            <button
+              type="button"
+              onClick={() =>
+                finishAndRecordGame(
+                  {
+                    status: moves.length < 2 ? 'aborted' : 'resigned',
+                    winner: moves.length < 2 ? 'draw' : userColor === 'w' ? 'b' : 'w',
+                    reason:
+                      moves.length < 2
+                        ? 'Game aborted before move 2'
+                        : `${userColor === 'w' ? 'White' : 'Black'} resigned`,
+                  },
+                  moves,
+                  fens
+                )
+              }
+              className="px-3 py-2 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold flex items-center gap-1"
+              title={moves.length < 2 ? 'Abort' : 'Resign'}
+            >
+              <Flag className="w-3.5 h-3.5" />
+              <span>{moves.length < 2 ? 'Abort' : 'Resign'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => startNewGame()}
+              className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1"
+              title="Start Game"
+            >
+              <Swords className="w-3.5 h-3.5" />
+              <span>New</span>
+            </button>
+          )}
         </div>
       )}
     </div>

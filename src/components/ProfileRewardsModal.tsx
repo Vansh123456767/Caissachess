@@ -35,6 +35,7 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
+import { ActivityHeatmapStats } from './ActivityHeatmapStats';
 
 interface ProfileRewardsModalProps {
   open: boolean;
@@ -645,6 +646,8 @@ export const ProfileRewardsModal: React.FC<ProfileRewardsModalProps> = ({
                 </div>
               </div>
             </div>
+
+            <ActivityHeatmapStats games={games} userRatings={userRatings} />
           </div>
         )}
       </div>

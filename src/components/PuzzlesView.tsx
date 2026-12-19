@@ -48,6 +48,25 @@ import { PracticeTrainer } from './PracticeTrainer';
 import { PuzzleTrainingModes, ExtendedTrainingMode } from './PuzzleTrainingModes';
 import { TrainingExtraModes, ExtraTrainingMode } from './TrainingExtraModes';
 import { TrainingDrillsPlus } from './TrainingDrillsPlus';
+import { AdventureMapView, OpeningTrapsView } from './TrapsAndAdventureView';
+import {
+  CheckmateLabView,
+  KnightsPathLabView,
+  OpeningQuizView,
+} from './OpeningQuizAndLabView';
+import {
+  BlindfoldTrailLab,
+  NotationDecoderLab,
+  SquareVisionLab,
+} from './CalcAndNotationLabs';
+import { MotifQuizLab, PawnRaceLab } from './EndgameAndTacticsLabs';
+import { EvalGuessLab, SpecialRulesLab } from './RulesAndEvalLabs';
+import { BasicMatesLab, DefenseLab } from './DefenseAndPatternLabs';
+import { Chess960ExplorerLab, SacrificeQuizLab } from './SacrificeAndSwapLabs';
+import { OpeningSpeedrunLab, OppositionLab } from './MasteryAndSprintLabs';
+import { GeometryQuizLab, MateInOneSprintLab } from './SprintAndGeometryLabs';
+import { MemoryFlashLab, PromotionLab } from './VisionAndEndgameLabs';
+import { CaptureMathLab, StalemateLab } from './StalemateAndBatteryLabs';
 import {
   DailyLeaderboard,
   DailyLeaderboardEntry,
@@ -127,6 +146,30 @@ type PuzzleSubTab =
   | 'racer'
   | 'practice'
   | 'endgame'
+  | 'traps'
+  | 'adventure'
+  | 'opening-quiz'
+  | 'checkmate-lab'
+  | 'knights-path'
+  | 'notation-lab'
+  | 'square-vision'
+  | 'blindfold-trail'
+  | 'pawn-race'
+  | 'motif-quiz'
+  | 'special-rules'
+  | 'eval-guess'
+  | 'defense-lab'
+  | 'basic-mates'
+  | 'sacrifice-quiz'
+  | 'chess960-lab'
+  | 'opposition-lab'
+  | 'opening-speedrun'
+  | 'mate-sprint'
+  | 'geometry-quiz'
+  | 'promotion-lab'
+  | 'memory-flash'
+  | 'stalemate-lab'
+  | 'capture-math'
   | 'coordinates'
   | 'lessons'
   | 'dashboard';
@@ -1340,8 +1383,13 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
 
     const playedUci = moveToUci(mv).toLowerCase();
     const expectedUci = activePuzzle.solutionUci[stepIdx]?.toLowerCase();
+    const res1 = makeMove(puzzleState, mv);
+    const term1 = evaluateGameResult(res1.next, []);
+    const isDirectMate = Boolean(
+      term1?.status === 'checkmate' && term1.winner === activePuzzle.playerColor
+    );
 
-    if (playedUci !== expectedUci) {
+    if (playedUci !== expectedUci && !isDirectMate) {
       soundFX.error();
       setFeedback('wrong');
       recordLeaderboardMiss();
@@ -1383,11 +1431,10 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     }
 
     // Correct move!
-    const res1 = makeMove(puzzleState, mv);
     let nextFen = toFen(res1.next);
     const nextStep = stepIdx + 1;
 
-    if (nextStep >= activePuzzle.solutionUci.length) {
+    if (isDirectMate || nextStep >= activePuzzle.solutionUci.length) {
       // Puzzle completely solved!
       const solvedInMs = Math.max(100, Date.now() - puzzleStartAtRef.current);
       setSolveElapsedMs(solvedInMs);
@@ -1885,6 +1932,30 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
             ['racer', 'Puzzle Racer'],
             ['practice', 'Practice'],
             ['endgame', 'Endgame Trainer'],
+            ['traps', 'Opening Traps'],
+            ['adventure', 'Academy Map'],
+            ['opening-quiz', 'Opening Quiz'],
+            ['checkmate-lab', 'Checkmate Lab'],
+            ['knights-path', "Knight's Path"],
+            ['notation-lab', 'Notation Lab'],
+            ['square-vision', 'Square Vision'],
+            ['blindfold-trail', 'Blindfold Trail'],
+            ['pawn-race', 'Pawn Race'],
+            ['motif-quiz', 'Motif Quiz'],
+            ['special-rules', 'Special Rules'],
+            ['eval-guess', 'Guess Eval'],
+            ['defense-lab', 'Defense Lab'],
+            ['basic-mates', 'Basic Mates'],
+            ['sacrifice-quiz', 'Sacrifice Quiz'],
+            ['chess960-lab', 'Chess960 Lab'],
+            ['opposition-lab', 'Opposition Lab'],
+            ['opening-speedrun', 'Opening Speedrun'],
+            ['mate-sprint', 'Mate Sprint'],
+            ['geometry-quiz', 'Geometry Quiz'],
+            ['promotion-lab', 'Promotion Lab'],
+            ['memory-flash', 'Memory Flash'],
+            ['stalemate-lab', 'Stalemate Lab'],
+            ['capture-math', 'Capture Math'],
             ['coordinates', 'Coordinates'],
             ['lessons', 'Chess Basics Lessons'],
             ['dashboard', 'Puzzle Dashboard'],
@@ -2709,6 +2780,54 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
             </div>
           </div>
         </div>
+      ) : subTab === 'traps' ? (
+        <OpeningTrapsView prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'adventure' ? (
+        <AdventureMapView prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'opening-quiz' ? (
+        <OpeningQuizView prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'checkmate-lab' ? (
+        <CheckmateLabView prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'knights-path' ? (
+        <KnightsPathLabView prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'notation-lab' ? (
+        <NotationDecoderLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'square-vision' ? (
+        <SquareVisionLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'blindfold-trail' ? (
+        <BlindfoldTrailLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'pawn-race' ? (
+        <PawnRaceLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'motif-quiz' ? (
+        <MotifQuizLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'special-rules' ? (
+        <SpecialRulesLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'eval-guess' ? (
+        <EvalGuessLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'defense-lab' ? (
+        <DefenseLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'basic-mates' ? (
+        <BasicMatesLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'sacrifice-quiz' ? (
+        <SacrificeQuizLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'chess960-lab' ? (
+        <Chess960ExplorerLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'opposition-lab' ? (
+        <OppositionLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'opening-speedrun' ? (
+        <OpeningSpeedrunLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'mate-sprint' ? (
+        <MateInOneSprintLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'geometry-quiz' ? (
+        <GeometryQuizLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'promotion-lab' ? (
+        <PromotionLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'memory-flash' ? (
+        <MemoryFlashLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'stalemate-lab' ? (
+        <StalemateLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'capture-math' ? (
+        <CaptureMathLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
       ) : (
         /* ==================== TACTICS / STREAK / STORM / RACER ==================== */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">

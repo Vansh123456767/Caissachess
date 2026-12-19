@@ -7,7 +7,15 @@ import {
   UserPreferences,
 } from '../types/chess';
 import { CURATED_PUZZLES } from '../catalog/puzzlesAndLessons';
-import { makeMove, moveToUci, parseFen, sanToMove, toFen, uciToMove } from '../engine/chessEngine';
+import {
+  evaluateGameResult,
+  makeMove,
+  moveToUci,
+  parseFen,
+  sanToMove,
+  toFen,
+  uciToMove,
+} from '../engine/chessEngine';
 import { ChessBoard } from './ChessBoard';
 import { soundFX } from '../utils/sound';
 import {
@@ -399,15 +407,19 @@ export const TrainingDrillsPlus: React.FC<TrainingDrillsPlusProps> = ({
     if (!activeRacePuzzle || racerRoomState?.status !== 'racing') return;
     const expected = activeRacePuzzle.solutionUci[racerStepIdx]?.toLowerCase();
     const played = moveToUci(mv).toLowerCase();
-    if (played !== expected) {
+    const st = parseFen(racerBoardFen || activeRacePuzzle.fen, 'standard');
+    const r1 = makeMove(st, mv);
+    const term1 = evaluateGameResult(r1.next, []);
+    const isDirectMate = Boolean(
+      term1?.status === 'checkmate' && term1.winner === activeRacePuzzle.playerColor
+    );
+    if (played !== expected && !isDirectMate) {
       soundFX.error();
       setRacerLocalIdx((i) => i + 1);
       return;
     }
-    const st = parseFen(racerBoardFen || activeRacePuzzle.fen, 'standard');
-    const r1 = makeMove(st, mv);
     const nextStep = racerStepIdx + 1;
-    if (nextStep >= activeRacePuzzle.solutionUci.length) {
+    if (isDirectMate || nextStep >= activeRacePuzzle.solutionUci.length) {
       soundFX.victory();
       const nextScore = racerMyScore + 1;
       setRacerMyScore(nextScore);

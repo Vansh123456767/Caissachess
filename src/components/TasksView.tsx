@@ -8,6 +8,8 @@ import {
   SEASON_PASS_TIERS,
   TROPHY_CATALOG,
 } from '../catalog/progression';
+import type { GameRecord, UserRatings } from '../types/chess';
+import { ActivityHeatmapStats } from './ActivityHeatmapStats';
 import {
   Award,
   CheckCircle2,
@@ -28,6 +30,8 @@ import {
 
 interface TasksViewProps {
   progression: ProgressionState;
+  games?: GameRecord[];
+  userRatings?: UserRatings;
   onNavigateGoal: (questId: string) => void;
   onNavigateTrophy: (trophyId: string) => void;
   onOpenRewards: () => void;
@@ -69,6 +73,8 @@ function getTrophyActionLabel(trophyId: string): string {
 
 export const TasksView: React.FC<TasksViewProps> = ({
   progression,
+  games = [],
+  userRatings,
   onNavigateGoal,
   onNavigateTrophy,
   onOpenRewards,
@@ -443,6 +449,9 @@ export const TasksView: React.FC<TasksViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* 90-Day Chess Calendar, Activity Heatmap & ELO Analytics */}
+      <ActivityHeatmapStats games={games} userRatings={userRatings} />
     </div>
   );
 };

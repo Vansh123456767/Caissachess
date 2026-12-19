@@ -303,6 +303,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   const [tournamentGames, setTournamentGames] = useState<TournamentGameRecord[]>([]);
   const [gamesLoading, setGamesLoading] = useState<boolean>(false);
   const [copiedGameId, setCopiedGameId] = useState<string | null>(null);
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
   const [selectedTeam, setSelectedTeam] = useState<string>(TEAM_BATTLE_CLUBS[0]);
   const [pausedMap, setPausedMap] = useState<Record<string, boolean>>({});
   const [chatByTournament, setChatByTournament] = useState<Record<string, LobbyChatMsg[]>>({});
@@ -2389,6 +2390,29 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                         </button>
                       );
                     })()}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const inviteUrl = `${window.location.origin}/?tournament=${encodeURIComponent(activeTournament.id)}`;
+                        navigator.clipboard?.writeText(inviteUrl).catch(() => {});
+                        setCopiedInviteId(activeTournament.id);
+                        window.setTimeout(() => setCopiedInviteId((cur) => (cur === activeTournament.id ? null : cur)), 2000);
+                      }}
+                      className="px-3 py-2 rounded-lg border border-stone-300 dark:border-zinc-700 text-stone-700 dark:text-zinc-300 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 hover:bg-stone-50 dark:hover:bg-zinc-800"
+                      title="Copy direct tournament invite link"
+                    >
+                      {copiedInviteId === activeTournament.id ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          Link Copied
+                        </>
+                      ) : (
+                        <>
+                          <Share2 className="w-3.5 h-3.5" />
+                          Copy Invite Link
+                        </>
+                      )}
+                    </button>
                     {sortedStandings.length > 0 && (
                       <button
                         type="button"
@@ -2662,8 +2686,15 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                           <th className="py-2 pr-3 font-medium">Games</th>
                           {activeTournament.format === 'swiss' && (
                             <>
-                              <th className="py-2 pr-3 font-medium">BH-Cut1</th>
-                              <th className="py-2 pr-3 font-medium">SB</th>
+                              <th className="py-2 pr-3 font-medium" title="Buchholz (Sum of opponents' scores)">
+                                BH
+                              </th>
+                              <th className="py-2 pr-3 font-medium" title="Buchholz Cut-1">
+                                BH-Cut1
+                              </th>
+                              <th className="py-2 pr-3 font-medium" title="Sonneborn-Berger">
+                                SB
+                              </th>
                             </>
                           )}
                           <th className="py-2 text-right font-medium">Score</th>
@@ -2673,7 +2704,10 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                         {sortedStandings.length === 0 ? (
                           <tr>
                             <td
-                              colSpan={activeTournament.isTeamBattle ? 8 : 7}
+                              colSpan={
+                                (activeTournament.isTeamBattle ? 6 : 5) +
+                                (activeTournament.format === 'swiss' ? 3 : 0)
+                              }
                               className="py-5 text-center text-xs text-stone-500 dark:text-zinc-400"
                             >
                               No human players in this tournament standings yet. Join above to compete.
@@ -2716,6 +2750,9 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                               </td>
                               {activeTournament.format === 'swiss' && (
                                 <>
+                                  <td className="py-2.5 pr-3 font-mono tabular-nums text-stone-600 dark:text-zinc-400">
+                                    {(pl.buchholz ?? 0).toFixed(1)}
+                                  </td>
                                   <td className="py-2.5 pr-3 font-mono tabular-nums text-stone-600 dark:text-zinc-400">
                                     {(pl.buchholzCut1 ?? pl.buchholz ?? 0).toFixed(1)}
                                   </td>

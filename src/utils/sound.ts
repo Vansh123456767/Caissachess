@@ -8,6 +8,7 @@ class SoundFX {
   private noiseBuffer: AudioBuffer | null = null;
 
   public enabled = true;
+  public hapticsEnabled = true;
   public theme: SoundThemeId = 'standard';
 
   private getCtx(): AudioContext | null {
@@ -211,21 +212,36 @@ class SoundFX {
     }
   }
 
+  public vibrate(pattern: number | number[]) {
+    if (!this.hapticsEnabled || typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') {
+      return;
+    }
+    try {
+      navigator.vibrate(pattern);
+    } catch {
+      // Ignore browser haptic permission/device restrictions
+    }
+  }
+
   move() {
     this.playMoveLayers(0, 1);
+    this.vibrate(12);
   }
 
   capture() {
     this.playCaptureLayers(0);
+    this.vibrate([22, 18, 16]);
   }
 
   castle() {
     this.playMoveLayers(0, 0.95);
     this.playMoveLayers(0.082, 1.05);
+    this.vibrate([14, 24, 14]);
   }
 
   check() {
     this.playMoveLayers(0, 0.85);
+    this.vibrate([32, 22, 32]);
     if (this.theme === 'futuristic') {
       this.playTone(760, 0.11, 'sine', 0.15, 0.012, 740);
       this.playTone(1015, 0.13, 'sine', 0.1, 0.048, 990);
@@ -251,21 +267,25 @@ class SoundFX {
 
   lowTime() {
     this.playTone(740, 0.09, 'sine', 0.14, 0, 710);
+    this.vibrate(25);
   }
 
   victory() {
     this.playTone(440, 0.12, 'triangle', 0.14, 0, 440, 1800);
     this.playTone(554.37, 0.12, 'triangle', 0.14, 0.09, 554.37, 1800);
     this.playTone(659.25, 0.22, 'triangle', 0.16, 0.18, 659.25, 2200);
+    this.vibrate([25, 35, 25, 35, 60]);
   }
 
   defeat() {
     this.playTone(330, 0.14, 'sine', 0.12, 0, 315);
     this.playTone(246.94, 0.24, 'sine', 0.13, 0.11, 225);
+    this.vibrate([45, 30, 45]);
   }
 
   error() {
     this.playTone(165, 0.12, 'sawtooth', 0.1, 0, 130, 700);
+    this.vibrate([18, 24, 18]);
   }
 
   spell() {
