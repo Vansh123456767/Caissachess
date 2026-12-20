@@ -67,6 +67,12 @@ import { OpeningSpeedrunLab, OppositionLab } from './MasteryAndSprintLabs';
 import { GeometryQuizLab, MateInOneSprintLab } from './SprintAndGeometryLabs';
 import { MemoryFlashLab, PromotionLab } from './VisionAndEndgameLabs';
 import { CaptureMathLab, StalemateLab } from './StalemateAndBatteryLabs';
+import { ForkQuizLab, SightlineLab } from './SightlineAndPairLabs';
+import { FileRankLab, PinSkewerLab } from './TacticsCraftLabs';
+import { DiscoveredAttackLab, PrinciplesQuizLab } from './DiscoveryAndQuizLabs';
+import { BackRankLab, ExchangeQuizLab } from './BackRankAndQuizLabs';
+import { DeflectionLab, NotationBuilderLab } from './DeflectionAndAlgebraLabs';
+import { SmotheredMateLab, FortressQuizLab } from './SmotheredAndEndgameLabs';
 import {
   DailyLeaderboard,
   DailyLeaderboardEntry,
@@ -170,6 +176,18 @@ type PuzzleSubTab =
   | 'memory-flash'
   | 'stalemate-lab'
   | 'capture-math'
+  | 'sightline-lab'
+  | 'fork-quiz'
+  | 'pin-skewer'
+  | 'algebraic-drill'
+  | 'discovered-attack'
+  | 'principles-quiz'
+  | 'backrank-lab'
+  | 'exchange-quiz'
+  | 'deflection-lab'
+  | 'notation-builder'
+  | 'smothered-lab'
+  | 'fortress-quiz'
   | 'coordinates'
   | 'lessons'
   | 'dashboard';
@@ -1956,6 +1974,18 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
             ['memory-flash', 'Memory Flash'],
             ['stalemate-lab', 'Stalemate Lab'],
             ['capture-math', 'Capture Math'],
+            ['sightline-lab', 'Sightline Lab'],
+            ['fork-quiz', 'Fork Quiz'],
+            ['pin-skewer', 'Pin & Skewer'],
+            ['algebraic-drill', 'Algebraic Drill'],
+            ['discovered-attack', 'Discovered Attack'],
+            ['principles-quiz', 'Principles Quiz'],
+            ['backrank-lab', 'Back-Rank Lab'],
+            ['exchange-quiz', 'Exchange Quiz'],
+            ['deflection-lab', 'Deflection Lab'],
+            ['notation-builder', 'Notation Quiz'],
+            ['smothered-lab', 'Smothered Mate'],
+            ['fortress-quiz', 'Fortress Quiz'],
             ['coordinates', 'Coordinates'],
             ['lessons', 'Chess Basics Lessons'],
             ['dashboard', 'Puzzle Dashboard'],
@@ -2828,6 +2858,30 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
         <StalemateLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
       ) : subTab === 'capture-math' ? (
         <CaptureMathLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'sightline-lab' ? (
+        <SightlineLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'fork-quiz' ? (
+        <ForkQuizLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'pin-skewer' ? (
+        <PinSkewerLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'algebraic-drill' ? (
+        <FileRankLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'discovered-attack' ? (
+        <DiscoveredAttackLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'principles-quiz' ? (
+        <PrinciplesQuizLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'backrank-lab' ? (
+        <BackRankLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'exchange-quiz' ? (
+        <ExchangeQuizLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'deflection-lab' ? (
+        <DeflectionLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'notation-builder' ? (
+        <NotationBuilderLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'smothered-lab' ? (
+        <SmotheredMateLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
+      ) : subTab === 'fortress-quiz' ? (
+        <FortressQuizLab prefs={prefs} onRewardXpCoins={onRewardXpCoins} />
       ) : (
         /* ==================== TACTICS / STREAK / STORM / RACER ==================== */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">

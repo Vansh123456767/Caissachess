@@ -58,6 +58,12 @@ import { EloGoalCard } from './EloGoalCard';
 import { OpeningSpinnerCard } from './OpeningSpinnerCard';
 import { DailyPlayStreakCard } from './DailyPlayStreakCard';
 import { MatchScoreboardCard } from './MatchScoreboardCard';
+import { GameScratchpadCard } from './GameScratchpadCard';
+import { TimePaceGuideCard } from './TimePaceGuideCard';
+import { PhaseChecklistCard } from './PhaseChecklistCard';
+import { FocusBreathCard } from './FocusBreathCard';
+import { SessionPlanCard } from './SessionPlanCard';
+import { BlunderGuardCard } from './BlunderGuardCard';
 import { RivalTrackerCard } from './RivalTrackerCard';
 import {
   GAME_TAG_META,
@@ -2106,6 +2112,24 @@ export const PlayView: React.FC<PlayViewProps> = ({
             )}
             {!zenMode && (
               <MatchScoreboardCard />
+            )}
+            {!zenMode && (
+              <GameScratchpadCard />
+            )}
+            {!zenMode && (
+              <TimePaceGuideCard />
+            )}
+            {!zenMode && (
+              <PhaseChecklistCard plyCount={moves.length} />
+            )}
+            {!zenMode && (
+              <FocusBreathCard />
+            )}
+            {!zenMode && (
+              <SessionPlanCard />
+            )}
+            {!zenMode && (
+              <BlunderGuardCard plyCount={moves.length} />
             )}
             {subTab === 'variants' && !zenMode && (
               <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-3">

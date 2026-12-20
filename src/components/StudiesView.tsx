@@ -38,6 +38,12 @@ import { WisdomCard } from './WisdomCard';
 import { GlossaryCard } from './GlossaryCard';
 import { ChampionsTimelineCard } from './ChampionsTimelineCard';
 import { FamousGamesCard } from './FamousGamesCard';
+import { EloCalculatorCard } from './EloCalculatorCard';
+import { TournamentTableCard } from './TournamentTableCard';
+import { OpeningTrapsGuideCard } from './OpeningTrapsGuideCard';
+import { EndgameRulesCard } from './EndgameRulesCard';
+import { KeySquaresGuideCard } from './KeySquaresGuideCard';
+import { TimeControlGuideCard } from './TimeControlGuideCard';
 import {
   SPACED_REVISION_STUDY_ID,
   build121SpacedRevisionStudy,
@@ -2578,6 +2584,18 @@ export const StudiesView: React.FC<StudiesViewProps> = ({
           <ChampionsTimelineCard />
 
           <FamousGamesCard />
+
+          <EloCalculatorCard />
+
+          <TournamentTableCard />
+
+          <OpeningTrapsGuideCard />
+
+          <EndgameRulesCard />
+
+          <KeySquaresGuideCard />
+
+          <TimeControlGuideCard />
 
           <PersonalRecordsCard games={games} />
 

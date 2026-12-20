@@ -92,6 +92,18 @@ import { LegalMovesCard } from './LegalMovesCard';
 import { FileStructureCard } from './FileStructureCard';
 import { HangingPiecesCard } from './HangingPiecesCard';
 import { SpaceAndCastlingCard } from './SpaceAndCastlingCard';
+import { ColorComplexCard } from './ColorComplexCard';
+import { OutpostsAndPassersCard } from './OutpostsAndPassersCard';
+import { MobilitySummaryCard } from './MobilitySummaryCard';
+import { BoardMetricsCard } from './BoardMetricsCard';
+import { PieceRosterCard } from './PieceRosterCard';
+import { KingDistanceCard } from './KingDistanceCard';
+import { DevelopmentTrackerCard } from './DevelopmentTrackerCard';
+import { RankPressureCard } from './RankPressureCard';
+import { BatteryScannerCard } from './BatteryScannerCard';
+import { PawnChainCard } from './PawnChainCard';
+import { BishopColorCard } from './BishopColorCard';
+import { KnightPositionCard } from './KnightPositionCard';
 import { computeMaterialSummary } from '../utils/material';
 import { announceAnalysisText, announceMove, sanToSpoken, soundFX } from '../utils/sound';
 import {
@@ -3770,6 +3782,42 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
 
                 {/* Space & Positional Traits */}
                 <SpaceAndCastlingCard state={currentState} />
+
+                {/* Color-Complex Alignment */}
+                <ColorComplexCard state={currentState} />
+
+                {/* Passed Pawns & Outposts */}
+                <OutpostsAndPassersCard state={currentState} />
+
+                {/* Mobility by Piece Type */}
+                <MobilitySummaryCard state={currentState} />
+
+                {/* Position Quick-Stats & Copyable Digest */}
+                <BoardMetricsCard state={currentState} ply={ply} />
+
+                {/* Piece Roster by Square */}
+                <PieceRosterCard state={currentState} />
+
+                {/* King Distance & Opposition */}
+                <KingDistanceCard state={currentState} />
+
+                {/* Development Tracker */}
+                <DevelopmentTrackerCard state={currentState} ply={ply} />
+
+                {/* Rank Pressure & Invasion */}
+                <RankPressureCard state={currentState} />
+
+                {/* Batteries & X-Rays */}
+                <BatteryScannerCard state={currentState} />
+
+                {/* Pawn Chains & Islands */}
+                <PawnChainCard state={currentState} />
+
+                {/* Bishop Pair & Color Quality */}
+                <BishopColorCard state={currentState} />
+
+                {/* Knight Zones & Outposts */}
+                <KnightPositionCard state={currentState} />
 
                 {/* FEN Snapshot Gallery & Quick-Compare */}
                 <PositionVaultCard
