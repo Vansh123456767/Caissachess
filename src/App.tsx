@@ -94,7 +94,8 @@ type MainTab =
   | 'tournaments'
   | 'community'
   | 'tasks'
-  | 'guide';
+  | 'guide'
+  | 'plans';
 
 const DEFAULT_PREFS: UserPreferences = {
   theme: 'dark',
@@ -401,7 +402,8 @@ export default function App() {
         tabParam === 'tournaments' ||
         tabParam === 'community' ||
         tabParam === 'tasks' ||
-        tabParam === 'guide'
+        tabParam === 'guide' ||
+        tabParam === 'plans'
       ) {
         return tabParam;
       }
@@ -1453,6 +1455,7 @@ export default function App() {
               ['community', t('navCommunity')],
               ['tasks', t('navTasks')],
               ['guide', t('navGuide')],
+              ['plans', 'Plans'],
             ] as [MainTab, string][]).map(([id, label]) => (
               <button
                 key={id}
@@ -1873,6 +1876,26 @@ export default function App() {
         )}
 
         {activeTab === 'guide' && <GuideTabView />}
+
+        {activeTab === 'plans' && (
+          <PlansModal
+            embedded
+            open
+            onClose={() => setActiveTab('play')}
+            currentPlan={planTier}
+            usage={dailyUsage}
+            authUser={authUser}
+            receipts={paymentReceipts}
+            onDowngradeFree={handleDowngradeToFree}
+            onCreatePaymentOrder={handleCreatePaymentOrder}
+            onVerifyPayment={handleVerifyPayment}
+            onOpenAuth={openAuthModal}
+            adminStatus={adminStatus}
+            onUnlockAdmin={handleUnlockAdmin}
+            onAdminSwitchPlan={handleAdminSwitchPlan}
+            onLockAdmin={handleLockAdmin}
+          />
+        )}
       </main>
 
       {/* Quiet, Honest Footer */}
@@ -1893,7 +1916,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setPlansModalOpen(true)}
+              onClick={() => setActiveTab('plans')}
               className="hover:text-stone-900 dark:hover:text-zinc-200 underline-offset-2 hover:underline"
             >
               Plan: {PLAN_CATALOG[planTier].name}

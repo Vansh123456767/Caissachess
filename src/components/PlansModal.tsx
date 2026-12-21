@@ -85,6 +85,7 @@ function loadRazorpayCheckoutScript(): Promise<boolean> {
 interface PlansModalProps {
   open: boolean;
   onClose: () => void;
+  embedded?: boolean;
   currentPlan: PlanTier;
   usage: DailyQuotaUsage;
   authUser: AuthUser | null;
@@ -167,6 +168,7 @@ function DeterministicQrSvg({ seed }: { seed: string }) {
 export const PlansModal: React.FC<PlansModalProps> = ({
   open,
   onClose,
+  embedded = false,
   currentPlan,
   usage,
   authUser,
@@ -366,8 +368,20 @@ export const PlansModal: React.FC<PlansModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="w-full max-w-4xl bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-6 space-y-5 shadow-2xl my-auto">
+    <div
+      className={
+        embedded
+          ? 'w-full flex justify-center py-2'
+          : 'fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto'
+      }
+    >
+      <div
+        className={
+          embedded
+            ? 'w-full max-w-4xl bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-6 space-y-5'
+            : 'w-full max-w-4xl bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-6 space-y-5 shadow-2xl my-auto'
+        }
+      >
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-stone-200 dark:border-zinc-800 pb-4">
           <div className="space-y-1">
@@ -438,14 +452,16 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                 Receipts ({receipts.length})
               </button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-500"
-              aria-label="Close plans modal"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            {!embedded && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-500"
+                aria-label="Close plans modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -1204,7 +1220,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                onClose();
+                if (!embedded) onClose();
                 onOpenAuth('register');
               }}
               className="text-emerald-600 dark:text-emerald-400 font-semibold hover:underline"
