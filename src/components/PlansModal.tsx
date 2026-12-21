@@ -1292,7 +1292,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-[11px] text-stone-500 dark:text-zinc-400">
           <span>
             {backendUnavailable
-              ? 'Payment backend unreachable on this static host — open the live Caissa server app to run real Razorpay payments.'
+              ? 'Built-in test checkout active on this static host — open the live Caissa server app for real Razorpay payments.'
               : gatewayMode === 'live'
               ? authUser
                 ? `Billing synced to "${authUser.username}". Razorpay Live INR merchant settlement is active.`

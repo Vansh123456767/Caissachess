@@ -6,6 +6,7 @@ import {
   GameRecord,
   Move,
   PieceColor,
+  PieceSetId,
   UserPreferences,
   UserRatings,
 } from '../types/chess';
@@ -29,7 +30,9 @@ import {
   Check,
   Coins,
   Copy,
+  Box,
   Expand,
+  LayoutGrid,
   Eye,
   Flag,
   Handshake,
@@ -109,6 +112,7 @@ interface LiveMultiplayerBoardProps {
     moveTimesMs?: number[];
     variant: ChessVariant;
   }) => void;
+  onChangePieceSet?: (pieceSet: PieceSetId) => void;
 }
 
 const LIVE_TIME_CONTROLS = ['0.25+0', '0.5+0', '1+0', '3+0', '3+2', '5+0', '5+3', '10+0'];
@@ -150,6 +154,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
   onGameCompleted,
   onPredictionWin,
   onSendToAnalysis,
+  onChangePieceSet,
 }) => {
   const [variant, setVariant] = useState<ChessVariant>('standard');
   const [timeControl, setTimeControl] = useState<string>('5+0');
@@ -186,6 +191,7 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
 
   const wsRef = useRef<WebSocket | null>(null);
   const recordedRoundRef = useRef<string>('');
+  const autoFsRoundRef = useRef<string>('');
   const preFinishRatingRef = useRef<{ sig: string; beforeElo: number; category: string } | null>(null);
   const authTokenRef = useRef<string | null>(authToken);
   authTokenRef.current = authToken;
@@ -440,6 +446,16 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [prefs.sanKeyboardInput, room?.status]);
+
+  // Auto-enter fullscreen whenever a live game starts (once per room + round so Exit stays respected)
+  useEffect(() => {
+    if (!room || room.status !== 'active') return;
+    if (myColor !== 'w' && myColor !== 'b') return;
+    const sig = `${room.id}-r${room.series.round}`;
+    if (autoFsRoundRef.current === sig) return;
+    autoFsRoundRef.current = sig;
+    setFullScreenGame(true);
+  }, [room?.id, room?.status, room?.series.round, myColor]);
 
   // Record finished match + confetti celebration
   useEffect(() => {
@@ -769,6 +785,30 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
             >
               {formatMs(topSide === 'w' ? localClocks.w : localClocks.b, tenthsPolicy)}
             </span>
+            {onChangePieceSet && (
+              <button
+                type="button"
+                onClick={() => onChangePieceSet(prefs.pieceSet === 'imperial' ? 'classic' : 'imperial')}
+                title={
+                  prefs.pieceSet === 'imperial'
+                    ? 'Switch to 2D Classic pieces'
+                    : 'Switch to 3D Chess Game pieces'
+                }
+                className="px-2 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-700 dark:text-zinc-200 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              >
+                {prefs.pieceSet === 'imperial' ? (
+                  <>
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    2D
+                  </>
+                ) : (
+                  <>
+                    <Box className="w-3.5 h-3.5 text-amber-600" />
+                    3D
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setFullScreenGame(true)}
@@ -781,37 +821,37 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
         </div>
 
         {!fullScreenGame && (
-          <ChessBoard
-            state={boardState}
-            onMove={handleMove}
-            flipped={flipped}
-            interactive={
-              Boolean(room) &&
-              room?.status === 'active' &&
-              (myColor === 'w' || myColor === 'b') &&
-              (room?.turn === myColor || premovesEnabled)
-            }
-            allowedColor={myColor === 'w' || myColor === 'b' ? myColor : 'both'}
-            boardTheme={prefs.boardTheme}
-            pieceSet={prefs.pieceSet}
-            boardBorder={prefs.boardBorder}
-            showCoordinates={prefs.showCoordinates}
-            highlightLegal={prefs.highlightLegalMoves}
-            showLastMove={prefs.showLastMove !== false}
-            pieceScale={prefs.pieceScale || 'normal'}
-            boardFx={prefs.boardFx !== false}
-            keyboardCursorEnabled={prefs.keyboardCursor}
-            autoQueen={prefs.autoQueen}
-            confirmMove={prefs.confirmMove}
-            moveMethod={prefs.moveMethod}
-            blindfoldMode={prefs.blindfoldMode}
-            board3d={prefs.board3d}
-            castlingStyle={prefs.castlingStyle}
-            screenReaderMode={prefs.screenReaderMode}
-            premoveQueue={premovesEnabled ? premoveQueue : []}
-            onPremoveQueueChange={premovesEnabled ? setPremoveQueue : undefined}
-            lastMove={lastMove}
-          />
+          <div className="w-full max-w-[540px] min-h-[260px] rounded-2xl bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 px-6 py-10 flex flex-col items-center justify-center text-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+              <Expand className="w-6 h-6" />
+            </div>
+            <div className="space-y-1 max-w-xs">
+              <h3 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
+                {room && room.status === 'active'
+                  ? 'Live Game in Progress'
+                  : room && room.status === 'finished'
+                  ? 'Game Finished'
+                  : 'Board Opens in Full Screen'}
+              </h3>
+              <p className="text-xs text-stone-500 dark:text-zinc-400">
+                {room && room.status === 'active'
+                  ? 'Return to full screen to continue your match on the board.'
+                  : room && room.status === 'finished'
+                  ? 'Open full screen to inspect the final board position.'
+                  : 'The board automatically opens in full screen when the match starts.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFullScreenGame(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition cursor-pointer"
+            >
+              <Expand className="w-4 h-4" />
+              {room && room.status === 'active'
+                ? 'Resume Full Screen'
+                : 'Open Full Screen Board'}
+            </button>
+          </div>
         )}
 
         <FullscreenGameOverlay
@@ -898,6 +938,53 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
           onTakeback={() => sendRoomAction('room:takeback_request')}
           onAcceptTakeback={() => sendRoomAction('room:takeback_accept')}
           onFlipBoard={() => setFlipped((f) => !f)}
+          flipped={flipped}
+          interactive3d={
+            Boolean(room) &&
+            room?.status === 'active' &&
+            (myColor === 'w' || myColor === 'b') &&
+            room?.turn === myColor
+          }
+          allowedColor3d={myColor === 'w' || myColor === 'b' ? myColor : 'both'}
+          autoQueen3d={prefs.autoQueen}
+          lastMove3d={lastMove}
+          onMove3d={handleMove}
+          onChangePieceSet={onChangePieceSet}
+          offlineNotice={
+            room &&
+            room.status === 'active' &&
+            (room.disconnectDeadlines?.w || room.disconnectDeadlines?.b)
+              ? (() => {
+                  const oppColor: PieceColor | null =
+                    myColor === 'w' ? 'b' : myColor === 'b' ? 'w' : room.disconnectDeadlines?.w ? 'w' : 'b';
+                  const deadline = oppColor ? room.disconnectDeadlines?.[oppColor] : null;
+                  if (!deadline) return null;
+                  const remSec = Math.max(0, Math.ceil((deadline - graceTickMs) / 1000));
+                  const mins = Math.floor(remSec / 60);
+                  const secs = String(remSec % 60).padStart(2, '0');
+                  const oppName = oppColor === 'w' ? room.whiteName : room.blackName;
+                  return (
+                    <div className="px-3.5 py-2 rounded-xl bg-[#2f2316] border border-amber-500/80 flex items-center gap-3 text-xs text-amber-100 shadow-lg">
+                      <span className="font-medium whitespace-nowrap">
+                        {oppName} offline — loses in{' '}
+                        <span className="font-mono font-bold tabular-nums">
+                          {mins}:{secs}
+                        </span>
+                      </span>
+                      {remSec === 0 && (myColor === 'w' || myColor === 'b') && (
+                        <button
+                          type="button"
+                          onClick={() => sendRoomAction('room:claim_victory')}
+                          className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold whitespace-nowrap cursor-pointer"
+                        >
+                          Claim Win
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()
+              : undefined
+          }
           onStartOrRematch={
             room?.status === 'finished' && (myColor === 'w' || myColor === 'b')
               ? () => sendRoomAction('room:rematch')
@@ -1259,12 +1346,14 @@ export const LiveMultiplayerBoard: React.FC<LiveMultiplayerBoardProps> = ({
                 const deadline = oppColor ? room.disconnectDeadlines?.[oppColor] : null;
                 if (!deadline) return null;
                 const remSec = Math.max(0, Math.ceil((deadline - graceTickMs) / 1000));
+                const mins = Math.floor(remSec / 60);
+                const secs = String(remSec % 60).padStart(2, '0');
                 const oppName = oppColor === 'w' ? room.whiteName : room.blackName;
                 return (
                   <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2 text-xs text-amber-900 dark:text-amber-200">
-                    <div className="flex items-center justify-between">
-                      <span>{oppName} disconnected — grace window</span>
-                      <span className="font-mono font-bold tabular-nums">{remSec}s</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span>{oppName} offline — loses in 5m</span>
+                      <span className="font-mono font-bold tabular-nums">{mins}:{secs}</span>
                     </div>
                     {remSec === 0 && (myColor === 'w' || myColor === 'b') && (
                       <div className="flex gap-2">

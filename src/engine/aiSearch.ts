@@ -538,13 +538,14 @@ function negamax(
     }
   }
 
-  // Null-Move Pruning
+  // Null-Move Pruning (never near mate scores or shallow tactical mate horizons)
   if (
     allowNull &&
     !inCheck &&
-    effectiveDepth >= 3 &&
+    effectiveDepth >= 4 &&
     ply > 0 &&
-    beta < MATE_THRESHOLD &&
+    Math.abs(alpha) < MATE_THRESHOLD &&
+    Math.abs(beta) < MATE_THRESHOLD &&
     state.variant !== 'antichess' &&
     state.variant !== 'racingKings' &&
     state.variant !== 'atomic' &&
@@ -566,7 +567,7 @@ function negamax(
       ctx
     );
     if (ctx.aborted) return alpha;
-    if (nullScore >= beta) return beta;
+    if (nullScore >= beta && Math.abs(nullScore) < MATE_THRESHOLD) return beta;
   }
 
   const moves = getLegalMoves(state);
@@ -591,13 +592,15 @@ function negamax(
     if (i === 0) {
       val = -negamax(next, effectiveDepth - 1, -beta, -alpha, ply + 1, nextExt, true, ctx);
     } else {
-      // Late Move Reductions (LMR) for late quiet moves
+      // Late Move Reductions (LMR) for late quiet moves (disabled near mate bounds)
       let reduction = 0;
       if (
         i >= 3 &&
         effectiveDepth >= 3 &&
         isQuiet &&
         !inCheck &&
+        Math.abs(alpha) < MATE_THRESHOLD &&
+        Math.abs(beta) < MATE_THRESHOLD &&
         !isInCheck(next.board, next.turn, next.variant)
       ) {
         reduction = i >= 8 && effectiveDepth >= 4 ? 2 : 1;
@@ -668,6 +671,129 @@ function negamax(
   return bestScore;
 }
 
+/**
+ * Computes a realistic human-like thinking delay scaled to the bot's Elo rating,
+ * time control, game phase, and remaining clock.
+ */
+export function computeBotThinkDelayMs(params: {
+  elo: number;
+  baseSeconds?: number;
+  remainingSeconds?: number;
+  plyCount?: number;
+  inCheck?: boolean;
+  lastMoveWasCapture?: boolean;
+  estimatedSearchMs?: number;
+}): number {
+  const {
+    elo,
+    baseSeconds = 0,
+    remainingSeconds,
+    plyCount = 0,
+    inCheck = false,
+    lastMoveWasCapture = false,
+    estimatedSearchMs = 0,
+  } = params;
+
+  const norm = Math.max(0, Math.min(1, (elo - 900) / 1500));
+  let baseMs = 1100 + Math.pow(norm, 1.25) * 3700;
+
+  if (plyCount < 6) {
+    baseMs *= 0.72;
+  } else if (plyCount < 12) {
+    baseMs *= 0.88;
+  }
+
+  if (inCheck) baseMs *= 1.18;
+  else if (lastMoveWasCapture) baseMs *= 1.12;
+
+  const jitter = 0.8 + Math.random() * 0.4;
+  let totalMs = baseMs * jitter;
+
+  if (baseSeconds > 0) {
+    if (baseSeconds <= 60) {
+      totalMs *= 0.38;
+    } else if (baseSeconds <= 180) {
+      totalMs *= 0.58;
+    } else if (baseSeconds <= 300) {
+      totalMs *= 0.78;
+    }
+  }
+
+  if (typeof remainingSeconds === 'number' && baseSeconds > 0) {
+    if (remainingSeconds < 12) {
+      totalMs = Math.min(totalMs, Math.max(380, remainingSeconds * 95));
+    } else if (remainingSeconds < 30) {
+      totalMs = Math.min(totalMs, remainingSeconds * 110);
+    }
+  }
+
+  const minFloor = baseSeconds > 0 && baseSeconds <= 60 ? 450 : 750;
+  return Math.round(Math.max(minFloor, totalMs - estimatedSearchMs));
+}
+
+function supportsExactMateScan(variant: BoardState['variant']): boolean {
+  return (
+    variant !== 'crazyhouse' &&
+    variant !== 'horde' &&
+    variant !== 'antichess' &&
+    variant !== 'racingKings' &&
+    variant !== 'atomic'
+  );
+}
+
+function findExactMate1(state: BoardState): Move | null {
+  const legal = getLegalMoves(state);
+  for (let i = 0; i < legal.length; i++) {
+    const m = legal[i];
+    const next = applyMoveRaw(state, m);
+    if (
+      isInCheck(next.board, next.turn, next.variant) &&
+      getLegalMoves(next).length === 0
+    ) {
+      return m;
+    }
+  }
+  return null;
+}
+
+function checkMoveMate1Or2(
+  stateAfterM1: BoardState
+): { kind: 'm1' | 'm2' | 'oppM1'; reply?: Move; mateMove?: Move } | null {
+  // Check if move itself delivered immediate checkmate
+  const oppLegal = getLegalMoves(stateAfterM1);
+  if (oppLegal.length === 0) {
+    if (isInCheck(stateAfterM1.board, stateAfterM1.turn, stateAfterM1.variant)) {
+      return { kind: 'm1' };
+    }
+    return null; // stalemate
+  }
+
+  // Check if every single legal opponent reply allows an immediate Mate in 1
+  // (Early exits on the very first reply with no Mate-in-1 response!)
+  let sampleReply: Move | undefined;
+  let sampleMate: Move | undefined;
+  for (let j = 0; j < oppLegal.length; j++) {
+    const rMove = oppLegal[j];
+    const afterReply = applyMoveRaw(stateAfterM1, rMove);
+    // If opponent's reply itself delivers immediate checkmate to us, definitely not our mate
+    if (
+      isInCheck(afterReply.board, afterReply.turn, afterReply.variant) &&
+      getLegalMoves(afterReply).length === 0
+    ) {
+      return { kind: 'oppM1', reply: rMove };
+    }
+    const mateIn1 = findExactMate1(afterReply);
+    if (!mateIn1) {
+      return null;
+    }
+    if (!sampleReply) {
+      sampleReply = rMove;
+      sampleMate = mateIn1;
+    }
+  }
+  return { kind: 'm2', reply: sampleReply, mateMove: sampleMate };
+}
+
 export function findBestMove(state: BoardState, skillLevel = 6): { move: Move | null; evalCp: number } {
   const legal = orderMoves(getLegalMoves(state));
   if (legal.length === 0) return { move: null, evalCp: evaluatePosition(state) };
@@ -675,9 +801,30 @@ export function findBestMove(state: BoardState, skillLevel = 6): { move: Move | 
   const isComplexVariant = state.variant === 'crazyhouse' || state.variant === 'horde';
   const targetDepth =
     skillLevel <= 2 ? 1 : skillLevel <= 4 ? 2 : skillLevel <= 6 ? (isComplexVariant ? 2 : 3) : isComplexVariant ? 3 : 4;
-  const budgetMs = skillLevel >= 7 ? 550 : skillLevel >= 5 ? 320 : 120;
+  const budgetMs = skillLevel >= 7 ? 1000 : skillLevel >= 5 ? 700 : skillLevel >= 3 ? 350 : 120;
   const ctx = createSearchContext(budgetMs);
   const turnSign = state.turn === 'w' ? 1 : -1;
+
+  // Higher skill bots reliably spot forced Mate in 1 / Mate in 2
+  if (skillLevel >= 4 && supportsExactMateScan(state.variant)) {
+    for (let i = 0; i < legal.length; i++) {
+      const m = legal[i];
+      const next = applyMoveRaw(state, m);
+      if (isInCheck(next.board, next.turn, next.variant) && getLegalMoves(next).length === 0) {
+        return { move: m, evalCp: Math.round((MATE_SCORE - 1) * turnSign) };
+      }
+    }
+    if (skillLevel >= 5) {
+      for (let i = 0; i < legal.length; i++) {
+        const m = legal[i];
+        const next = applyMoveRaw(state, m);
+        const exact = checkMoveMate1Or2(next);
+        if (exact?.kind === 'm2') {
+          return { move: m, evalCp: Math.round((MATE_SCORE - 3) * turnSign) };
+        }
+      }
+    }
+  }
 
   let candidates = legal.map((m) => ({
     move: m,
@@ -863,22 +1010,22 @@ export function analyzePositionMultiPv(
 
   const isGrandmaster = searchMode === 'grandmaster';
   const budgetMs = sharedCtx
-    ? 140
+    ? 420
     : isGrandmaster
     ? effectiveDepth >= 7
-      ? 2400
+      ? 4500
       : effectiveDepth >= 6
-      ? 1700
+      ? 3600
       : effectiveDepth >= 5
-      ? 1100
-      : 650
+      ? 2600
+      : 1800
     : effectiveDepth >= 6
-    ? 1100
+    ? 3200
     : effectiveDepth === 5
-    ? 750
+    ? 2200
     : effectiveDepth === 4
-    ? 450
-    : 260;
+    ? 1400
+    : 900;
 
   const ctx = sharedCtx ?? createSearchContext(budgetMs, isGrandmaster ? 4 : 2);
   if (sharedCtx) {
@@ -899,9 +1046,9 @@ export function analyzePositionMultiPv(
       const cand = orderedCandidates[i];
       let boundBeta = Infinity;
 
-      if (d >= 2 && topScores.length >= numLines && eloNoiseAmplitude === 0) {
+      if (d >= 5 && topScores.length >= numLines && eloNoiseAmplitude === 0) {
         const kthBest = topScores[numLines - 1];
-        if (Number.isFinite(kthBest)) {
+        if (Number.isFinite(kthBest) && Math.abs(kthBest) < MATE_THRESHOLD) {
           // Since negamax maximizes from root turn's perspective, reject child scores below kthBest
           boundBeta = -kthBest + 1;
         }
@@ -924,6 +1071,40 @@ export function analyzePositionMultiPv(
     }
     nextScored.sort((a, b) => b.score - a.score);
     orderedCandidates = nextScored;
+  }
+
+  // Exact tactical Mate-in-1 / Mate-in-2 guarantee so forced mates are never reported as equal
+  const exactMatePvs = new Map<number, { reply?: Move; mateMove?: Move }>();
+  if (
+    effectiveDepth >= 2 &&
+    clampedElo >= 1400 &&
+    supportsExactMateScan(state.variant)
+  ) {
+    let foundAnyMate = false;
+    for (let i = 0; i < orderedCandidates.length; i++) {
+      const cand = orderedCandidates[i];
+      const exact = checkMoveMate1Or2(cand.next);
+      if (exact?.kind === 'm1') {
+        cand.score = MATE_SCORE - 1;
+        foundAnyMate = true;
+      } else if (exact?.kind === 'm2') {
+        if (cand.score < MATE_SCORE - 3) {
+          cand.score = MATE_SCORE - 3;
+        }
+        exactMatePvs.set(packMove(cand.move), {
+          reply: exact.reply,
+          mateMove: exact.mateMove,
+        });
+        foundAnyMate = true;
+      } else if (exact?.kind === 'oppM1') {
+        cand.score = -(MATE_SCORE - 2);
+        exactMatePvs.set(packMove(cand.move), { reply: exact.reply });
+        foundAnyMate = true;
+      }
+    }
+    if (foundAnyMate) {
+      orderedCandidates.sort((a, b) => b.score - a.score);
+    }
   }
 
   let rankedCandidates: { move: Move; score: number; next: BoardState; sortScore: number }[] =
@@ -951,9 +1132,26 @@ export function analyzePositionMultiPv(
   }
 
   return rankedCandidates.slice(0, numLines).map((cand, idx) => {
-    const tail = extractPvLine(cand.next, ctx, 5);
-    const pvSan = [moveToSan(state, cand.move, allRootLegal), ...tail.pvSan];
-    const pvUci = [moveToUci(cand.move), ...tail.pvUci];
+    const exactInfo = exactMatePvs.get(packMove(cand.move));
+    let pvSan: string[];
+    let pvUci: string[];
+    if (exactInfo && exactInfo.reply) {
+      const r1 = makeMove(cand.next, exactInfo.reply);
+      pvSan = [moveToSan(state, cand.move, allRootLegal), r1.san];
+      pvUci = [moveToUci(cand.move), r1.uci];
+      if (exactInfo.mateMove) {
+        const r2 = makeMove(r1.next, exactInfo.mateMove);
+        pvSan.push(r2.san);
+        pvUci.push(r2.uci);
+      }
+    } else if (cand.score === MATE_SCORE - 1) {
+      pvSan = [moveToSan(state, cand.move, allRootLegal)];
+      pvUci = [moveToUci(cand.move)];
+    } else {
+      const tail = extractPvLine(cand.next, ctx, 5);
+      pvSan = [moveToSan(state, cand.move, allRootLegal), ...tail.pvSan];
+      pvUci = [moveToUci(cand.move), ...tail.pvUci];
+    }
     const evalCp = Math.round(cand.score * turnSign);
 
     let mateIn: number | undefined;
@@ -984,7 +1182,7 @@ export function findThreatLine(state: BoardState, depth = 3): EngineLine | null 
     turn: oppTurn,
     enPassant: null,
   };
-  const lines = analyzePositionMultiPv(oppState, 1, Math.min(2, depth));
+  const lines = analyzePositionMultiPv(oppState, 1, Math.min(3, depth));
   return lines[0] || null;
 }
 
@@ -1025,7 +1223,7 @@ export function evaluatePositionBatch(
   depth = 3,
   onProgress?: (done: number, total: number) => void
 ): PositionEvalSnapshot[] {
-  const sharedCtx = createSearchContext(140);
+  const sharedCtx = createSearchContext(420);
   const results: PositionEvalSnapshot[] = [];
   for (let i = 0; i < items.length; i++) {
     const { index, fen } = items[i];

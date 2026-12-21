@@ -232,7 +232,7 @@ export const EvalGuessLab: React.FC<CommonLabProps> = ({ prefs, onRewardXpCoins 
 
   const handleGuess = (bucketId: EvalBucket['id']) => {
     if (picked) return;
-    const lines = analyzePositionMultiPv(boardState, 1, 2);
+    const lines = analyzePositionMultiPv(boardState, 1, 3);
     const cp = lines[0] ? lines[0].evalCp : evaluatePosition(boardState);
     const actualBucket = classifyEval(cp);
     setPicked(bucketId);

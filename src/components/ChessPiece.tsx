@@ -11,12 +11,12 @@ interface ChessPieceProps {
 export const ChessPiece: React.FC<ChessPieceProps> = ({
   color,
   type,
-  pieceSet = 'nature',
+  pieceSet = 'imperial',
   className = 'w-full h-full',
 }) => {
   const isWhite = color === 'w';
 
-  if (pieceSet === 'nature') {
+  if (pieceSet === 'imperial' || pieceSet === 'nature') {
     const pieceNames: Record<PieceType, string> = {
       p: 'Pawn',
       r: 'Rook',
@@ -27,12 +27,17 @@ export const ChessPiece: React.FC<ChessPieceProps> = ({
     };
     const base = import.meta.env.BASE_URL || '/';
     const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+    const isImperial = pieceSet === 'imperial';
     return (
       <img
-        src={`${normalizedBase}pieces/nature/${color}${type}.png`}
+        src={`${normalizedBase}pieces/${pieceSet}/${color}${type}.png`}
         alt={`${isWhite ? 'White' : 'Black'} ${pieceNames[type]}`}
         draggable={false}
-        className={`${className} select-none pointer-events-none object-contain scale-[1.14] drop-shadow-[0_1.5px_1.5px_rgba(0,0,0,0.22)]`}
+        className={
+          isImperial
+            ? `${className} select-none pointer-events-none object-contain scale-[1.16] drop-shadow-[0_3px_3px_rgba(0,0,0,0.40)]`
+            : `${className} select-none pointer-events-none object-contain scale-[1.14] drop-shadow-[0_1.5px_1.5px_rgba(0,0,0,0.22)]`
+        }
       />
     );
   }

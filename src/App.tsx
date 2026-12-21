@@ -101,7 +101,7 @@ const DEFAULT_PREFS: UserPreferences = {
   theme: 'dark',
   boardTheme: 'green',
   customBoardColors: null,
-  pieceSet: 'nature',
+  pieceSet: 'imperial',
   bgTheme: 'chesscom',
   language: 'en',
   soundEnabled: true,
@@ -342,6 +342,7 @@ export default function App() {
       const raw = localStorage.getItem('caissa_prefs_v1');
       const bgApplied = localStorage.getItem('caissa_chesscom_bg_applied_v1');
       const natureApplied = localStorage.getItem('caissa_nature_pieces_applied_v2');
+      const imperialApplied = localStorage.getItem('caissa_imperial_pieces_applied_v1');
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<UserPreferences>;
         let next = { ...DEFAULT_PREFS, ...parsed };
@@ -355,15 +356,19 @@ export default function App() {
         }
         if (!natureApplied) {
           localStorage.setItem('caissa_nature_pieces_applied_v2', '1');
+        }
+        if (!imperialApplied) {
+          localStorage.setItem('caissa_imperial_pieces_applied_v1', '1');
           next = {
             ...next,
-            pieceSet: 'nature',
+            pieceSet: 'imperial',
           };
         }
         return next;
       }
       localStorage.setItem('caissa_chesscom_bg_applied_v1', '1');
       localStorage.setItem('caissa_nature_pieces_applied_v2', '1');
+      localStorage.setItem('caissa_imperial_pieces_applied_v1', '1');
     } catch {
       // ignore
     }
@@ -555,7 +560,7 @@ export default function App() {
   }, [plansModalOpen, adminToken]);
 
   useEffect(() => {
-    if (!authUser) {
+    if (!authUser || isLocalAuthToken(authToken)) {
       try {
         localStorage.setItem(
           'caissa_guest_plan_v1',
@@ -565,17 +570,17 @@ export default function App() {
         // ignore
       }
     }
-  }, [planTier, dailyUsage, authUser]);
+  }, [planTier, dailyUsage, authUser, authToken]);
 
   useEffect(() => {
-    if (!authUser) {
+    if (!authUser || isLocalAuthToken(authToken)) {
       try {
         localStorage.setItem('caissa_guest_receipts_v1', JSON.stringify(paymentReceipts));
       } catch {
         // ignore
       }
     }
-  }, [paymentReceipts, authUser]);
+  }, [paymentReceipts, authUser, authToken]);
 
   const openAuthModal = (mode: 'login' | 'register' = 'login') => {
     setAuthModalMode(mode);
@@ -732,7 +737,9 @@ export default function App() {
   ): Promise<{ ok: boolean; error?: string }> => {
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      if (authToken && !isLocalAuthToken(authToken)) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
       const resp = await fetch('/api/admin/unlock', {
         method: 'POST',
         headers,
@@ -766,7 +773,9 @@ export default function App() {
         'Content-Type': 'application/json',
         'X-Admin-Token': adminToken,
       };
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      if (authToken && !isLocalAuthToken(authToken)) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
       const resp = await fetch('/api/admin/plan', {
         method: 'POST',
         headers,
@@ -822,12 +831,14 @@ export default function App() {
   const handleCreatePaymentOrder = async (
     plan: Exclude<PlanTier, 'free'>
   ): Promise<{ ok: boolean; order?: PaymentOrderInfo; error?: string }> => {
+    const serverAuthToken =
+      authToken && !isLocalAuthToken(authToken) ? authToken : null;
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
       };
-      if (authToken) {
-        headers.Authorization = `Bearer ${authToken}`;
+      if (serverAuthToken) {
+        headers.Authorization = `Bearer ${serverAuthToken}`;
       }
       const resp = await fetch('/api/payments/create-order', {
         method: 'POST',
@@ -837,7 +848,7 @@ export default function App() {
 
       const contentType = (resp.headers.get('content-type') || '').toLowerCase();
       if (!contentType.includes('application/json')) {
-        if (!authToken) {
+        if (!serverAuthToken) {
           return { ok: true, order: buildLocalSandboxOrder(plan) };
         }
         return {
@@ -847,7 +858,7 @@ export default function App() {
       }
 
       const data = await resp.json().catch(() => null);
-      if (resp.status === 401 && authToken) {
+      if (resp.status === 401 && serverAuthToken) {
         setAuthToken(null);
         setAuthUser(null);
         return {
@@ -862,7 +873,7 @@ export default function App() {
       }
       return { ok: true, order: data as PaymentOrderInfo };
     } catch {
-      if (!authToken) {
+      if (!serverAuthToken) {
         return { ok: true, order: buildLocalSandboxOrder(plan) };
       }
       return { ok: false, error: 'Unable to reach payment server.' };
@@ -889,8 +900,10 @@ export default function App() {
       razorpayPaymentId,
       razorpaySignature,
     } = payload;
+    const serverAuthToken =
+      authToken && !isLocalAuthToken(authToken) ? authToken : null;
 
-    if (order.orderId.startsWith('local_ord_') && !authToken) {
+    if (order.orderId.startsWith('local_ord_') && !serverAuthToken) {
       const cleanUpi = (upiId || '').trim();
       const cleanBank = (bankName || '').trim();
       const cleanOtp = (otpCode || '').trim();
@@ -930,6 +943,9 @@ export default function App() {
       };
       setPlanTier(order.plan);
       setDailyUsage((prev) => normalizeQuotaUsage(prev));
+      setAuthUser((prev) =>
+        prev ? { ...prev, plan: order.plan, quota: normalizeQuotaUsage(prev.quota) } : prev
+      );
       setPaymentReceipts((prev) => [receipt, ...prev]);
       return { ok: true, receipt };
     }
@@ -938,8 +954,8 @@ export default function App() {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
       };
-      if (authToken) {
-        headers.Authorization = `Bearer ${authToken}`;
+      if (serverAuthToken) {
+        headers.Authorization = `Bearer ${serverAuthToken}`;
       }
       const resp = await fetch('/api/payments/verify', {
         method: 'POST',
@@ -983,7 +999,7 @@ export default function App() {
       };
     }
 
-    if (authToken) {
+    if (authToken && !isLocalAuthToken(authToken)) {
       try {
         const resp = await fetch('/api/account/usage', {
           method: 'POST',
@@ -1646,6 +1662,7 @@ export default function App() {
               setSpectateRoomId(null);
             }}
             onOpenBoardColorChanger={() => setBoardColorOpen(true)}
+            onChangePieceSet={(pieceSet) => setPrefs((p) => ({ ...p, pieceSet }))}
             onShareStateChange={setPlayShareInfo}
             onGameCompleted={(rec, meta) => {
               setGames((prev) => [rec, ...prev]);

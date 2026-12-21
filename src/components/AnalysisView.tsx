@@ -815,7 +815,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
               type: 'multiPv',
               fen: currentFen,
               variant,
-              depth: 2,
+              depth: engineDepth >= 4 && engineElo >= 1400 ? 3 : 2,
               numLines: multiPvCount,
               includeThreat: showThreat,
               progressive: false,

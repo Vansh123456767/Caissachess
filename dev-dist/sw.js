@@ -70,7 +70,7 @@ if (!self.define) {
 define(['./workbox-d2c28567'], (function (workbox) { 'use strict';
 
   workbox.setCacheNameDetails({
-    prefix: "caissa-nature-v5"
+    prefix: "caissa-imperial-v6"
   });
   self.skipWaiting();
   workbox.clientsClaim();

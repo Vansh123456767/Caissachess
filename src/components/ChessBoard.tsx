@@ -440,7 +440,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   allowedColor = 'both',
   boardTheme = 'green',
   customBoardColors,
-  pieceSet = 'nature',
+  pieceSet = 'imperial',
   showCoordinates = true,
   highlightLegal = true,
   showLastMove = true,

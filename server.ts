@@ -3560,6 +3560,8 @@ async function startServer() {
     return null;
   }
 
+  const OFFLINE_FORFEIT_MS = 5 * 60_000;
+
   function clearRoomDisconnectGrace(room: ArenaRoom, role: PieceColor) {
     if (room.disconnectTimers[role]) {
       clearTimeout(room.disconnectTimers[role]);
@@ -3907,8 +3909,8 @@ async function startServer() {
             room.winner = msg.type === 'room:claim_victory' ? role : 'draw';
             room.resultReason =
               msg.type === 'room:claim_victory'
-                ? `${oppRole === 'w' ? 'White' : 'Black'} abandoned — Victory claimed`
-                : 'Draw claimed on opponent abandonment';
+                ? `${oppRole === 'w' ? 'White' : 'Black'} lost (offline 5m+) — Victory claimed`
+                : 'Draw claimed (opponent offline 5m+)';
             clearRoomDisconnectGrace(room, 'w');
             clearRoomDisconnectGrace(room, 'b');
             if (room.winner === 'w') room.series.w += 1;
@@ -4091,7 +4093,7 @@ async function startServer() {
 
             if (room.status === 'active') {
               clearRoomDisconnectGrace(room, role);
-              const deadline = Date.now() + 30_000;
+              const deadline = Date.now() + OFFLINE_FORFEIT_MS;
               room.disconnectDeadlines[role] = deadline;
               room.disconnectTimers[role] = setTimeout(() => {
                 if (
@@ -4100,7 +4102,7 @@ async function startServer() {
                 ) {
                   room.status = 'finished';
                   room.winner = role === 'w' ? 'b' : 'w';
-                  room.resultReason = `${role === 'w' ? 'White' : 'Black'} abandoned (disconnected >30s)`;
+                  room.resultReason = `${role === 'w' ? 'White' : 'Black'} lost (offline 5m+)`;
                   if (room.winner === 'w') room.series.w += 1;
                   else room.series.b += 1;
                   clearRoomDisconnectGrace(room, 'w');
@@ -4108,7 +4110,7 @@ async function startServer() {
                   broadcastArenaRoom(room);
                   maybeCleanupEmptyRoom(room);
                 }
-              }, 30_000);
+              }, OFFLINE_FORFEIT_MS);
             }
           }
           broadcastArenaRoom(room);
@@ -4431,7 +4433,7 @@ async function startServer() {
   });
 
   if (!isProd) {
-    app.get('/sw.js', (_req: Request, res: Response) => {
+    app.get(['/sw.js', '/dev-sw.js'], (_req: Request, res: Response) => {
       res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.send(

@@ -467,6 +467,7 @@ export type BoardThemeId =
   | 'gold'
   | 'saddle';
 export type PieceSetId =
+  | 'imperial'
   | 'nature'
   | 'classic'
   | 'neo'

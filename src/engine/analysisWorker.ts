@@ -116,17 +116,18 @@ self.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
 
     const state = parseFen(msg.fen, msg.variant);
 
-    // Emit an instant depth-2 preview before deeper search for crisp perceived responsiveness
+    // Emit a fast preview before deeper search (depth 3 at >=1400 Elo so Mate in 2 shows accurately immediately)
     let previewThreat: EngineLine | null = null;
-    if (!isSubset && msg.progressive !== false && msg.depth >= 3 && targetElo >= 1000) {
-      const fastLines = analyzePositionMultiPv(state, msg.numLines, 2, undefined, undefined, targetElo, searchMode);
-      previewThreat = msg.includeThreat ? findThreatLine(state, 2) : null;
+    if (!isSubset && msg.progressive !== false && msg.depth >= 4 && targetElo >= 1000) {
+      const previewDepth = targetElo >= 1400 ? 3 : 2;
+      const fastLines = analyzePositionMultiPv(state, msg.numLines, previewDepth, undefined, undefined, targetElo, searchMode);
+      previewThreat = msg.includeThreat ? findThreatLine(state, previewDepth) : null;
       const progressMsg: AnalysisWorkerResponse = {
         id: msg.id,
         type: 'multiPvProgress',
         lines: fastLines,
         threat: previewThreat,
-        depthReached: 2,
+        depthReached: previewDepth,
       };
       self.postMessage(progressMsg);
     }

@@ -39,8 +39,9 @@ interface PreferencesModalProps {
 }
 
 const PIECE_SETS: { id: PieceSetId; label: string; shopId?: string }[] = [
+  { id: 'imperial', label: '3D Chess Game (Brass & Crimson)' },
   { id: 'nature', label: 'Nature Woodland' },
-  { id: 'classic', label: 'Classic Staunton' },
+  { id: 'classic', label: '2D Classic (Original)' },
   { id: 'neo', label: 'Neo Slate' },
   { id: 'alpha', label: 'Warm Alpha' },
   { id: 'minimal', label: 'Minimalist' },
