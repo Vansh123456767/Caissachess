@@ -163,7 +163,8 @@ type PlaySubTab =
   | 'arcade'
   | 'correspondence'
   | 'simul'
-  | 'clock';
+  | 'clock'
+  | 'prep';
 
 const GM_SCENARIOS_KEY = 'caissa_gm_scenarios_v1';
 
@@ -1446,6 +1447,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
             ['correspondence', 'Correspondence'],
             ['simul', 'Simul'],
             ['clock', 'OTB Clock'],
+            ['prep', 'Prep & Session'],
           ] as [PlaySubTab, string][]).map(([id, label]) => (
             <button
               key={id}
@@ -1694,6 +1696,65 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
       {/* ==================== OTB CHESS CLOCK ==================== */}
       {subTab === 'clock' && <OtbClockView />}
+
+      {/* ==================== PREP & SESSION TOOLS ==================== */}
+      {subTab === 'prep' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold text-stone-900 dark:text-zinc-100">
+                Prep &amp; Session Tools
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-zinc-400">
+                Warmup timers, blunder-check routines, rating goals, pacing guides, and session tracking in one place.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSubTab('quick')}
+              className="px-3.5 py-2 rounded-lg border border-stone-200 dark:border-zinc-700 text-xs font-medium text-stone-700 dark:text-zinc-300 hover:bg-stone-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
+            >
+              Back to Play Board
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+            <div className="space-y-5">
+              <WarmupAndTiltPanel
+                games={games}
+                onSwitchToCasual={() => {
+                  setIsRated(false);
+                  setSubTab('quick');
+                }}
+                onRetryLastMistakes={(g) =>
+                  onSendToAnalysis({
+                    moves: g.moves,
+                    fens: g.fens,
+                    moveTimesMs: g.moveTimesMs,
+                    variant: g.variant,
+                    autoMistakeDrill: true,
+                  })
+                }
+              />
+              <FocusBreathCard />
+              <CctChecklistCard plyCount={moves.length} />
+              <BlunderGuardCard plyCount={moves.length} />
+              <PhaseChecklistCard plyCount={moves.length} />
+              <OpeningSpinnerCard />
+              <TimePaceGuideCard />
+            </div>
+
+            <div className="space-y-5">
+              <SessionPlanCard />
+              {games.length > 0 && <SessionScorecardCard games={games} />}
+              <DailyPlayStreakCard games={games} />
+              <EloGoalCard userRatings={userRatings} />
+              <MatchScoreboardCard />
+              <GameScratchpadCard />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ==================== QUICK MATCH & VARIANTS ==================== */}
       {(subTab === 'quick' || subTab === 'variants') && (
@@ -2080,57 +2141,6 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
           {/* Right Panel: Setup or Active Controls + Move List */}
           <div className="lg:col-span-5 space-y-5">
-            {!zenMode && (
-              <WarmupAndTiltPanel
-                games={games}
-                onSwitchToCasual={() => setIsRated(false)}
-                onRetryLastMistakes={(g) =>
-                  onSendToAnalysis({
-                    moves: g.moves,
-                    fens: g.fens,
-                    moveTimesMs: g.moveTimesMs,
-                    variant: g.variant,
-                    autoMistakeDrill: true,
-                  })
-                }
-              />
-            )}
-            {!zenMode && games.length > 0 && (
-              <SessionScorecardCard games={games} />
-            )}
-            {!zenMode && (
-              <CctChecklistCard plyCount={moves.length} />
-            )}
-            {!zenMode && (
-              <EloGoalCard userRatings={userRatings} />
-            )}
-            {!zenMode && (
-              <OpeningSpinnerCard />
-            )}
-            {!zenMode && (
-              <DailyPlayStreakCard games={games} />
-            )}
-            {!zenMode && (
-              <MatchScoreboardCard />
-            )}
-            {!zenMode && (
-              <GameScratchpadCard />
-            )}
-            {!zenMode && (
-              <TimePaceGuideCard />
-            )}
-            {!zenMode && (
-              <PhaseChecklistCard plyCount={moves.length} />
-            )}
-            {!zenMode && (
-              <FocusBreathCard />
-            )}
-            {!zenMode && (
-              <SessionPlanCard />
-            )}
-            {!zenMode && (
-              <BlunderGuardCard plyCount={moves.length} />
-            )}
             {subTab === 'variants' && !zenMode && (
               <div className="bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 rounded-xl p-4 space-y-3">
                 <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
