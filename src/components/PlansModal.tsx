@@ -65,19 +65,60 @@ function loadRazorpayCheckoutScript(): Promise<boolean> {
   if (window.Razorpay) return Promise.resolve(true);
 
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(ok);
+    };
+
     const existing = document.querySelector<HTMLScriptElement>(
       'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
     );
     if (existing) {
-      existing.addEventListener('load', () => resolve(Boolean(window.Razorpay)), { once: true });
-      existing.addEventListener('error', () => resolve(false), { once: true });
-      return;
+      if (existing.dataset.loadState === 'failed') {
+        existing.remove();
+      } else {
+        existing.addEventListener('load', () => finish(Boolean(window.Razorpay)), { once: true });
+        existing.addEventListener('error', () => {
+          existing.dataset.loadState = 'failed';
+          existing.remove();
+          finish(false);
+        }, { once: true });
+        const timer = window.setTimeout(() => {
+          if (!window.Razorpay) {
+            existing.remove();
+            finish(false);
+          } else {
+            finish(true);
+          }
+        }, 12000);
+        return;
+      }
     }
+
     const script = document.createElement('script');
     script.src = 'https://checkout.razorpay.com/v1/checkout.js';
     script.async = true;
-    script.onload = () => resolve(Boolean(window.Razorpay));
-    script.onerror = () => resolve(false);
+    const timer = window.setTimeout(() => {
+      if (!window.Razorpay) {
+        script.dataset.loadState = 'failed';
+        script.remove();
+        finish(false);
+      } else {
+        finish(true);
+      }
+    }, 12000);
+    script.onload = () => {
+      script.dataset.loadState = 'loaded';
+      finish(Boolean(window.Razorpay));
+    };
+    script.onerror = () => {
+      script.dataset.loadState = 'failed';
+      script.remove();
+      finish(false);
+    };
     document.body.appendChild(script);
   });
 }
@@ -194,6 +235,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [gatewayMode, setGatewayMode] = useState<'live' | 'test' | 'sandbox'>('sandbox');
   const [webhookConfigured, setWebhookConfigured] = useState<boolean>(false);
+  const [backendUnavailable, setBackendUnavailable] = useState<boolean>(false);
 
   const [adminPassword, setAdminPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
@@ -212,15 +254,25 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       setShowAdminPassword(false);
       setAdminSubmitting(false);
       fetch('/api/payments/config')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((cfg: { mode?: 'live' | 'test' | 'sandbox'; webhookConfigured?: boolean } | null) => {
+        .then(async (r) => {
+          const ct = (r.headers.get('content-type') || '').toLowerCase();
+          if (!r.ok || !ct.includes('application/json')) {
+            setBackendUnavailable(true);
+            return null;
+          }
+          setBackendUnavailable(false);
+          return r.json() as Promise<{ mode?: 'live' | 'test' | 'sandbox'; webhookConfigured?: boolean }>;
+        })
+        .then((cfg) => {
           if (cfg?.mode === 'live' || cfg?.mode === 'test' || cfg?.mode === 'sandbox') {
             setGatewayMode(cfg.mode);
           }
-          setWebhookConfigured(Boolean(cfg?.webhookConfigured));
+          if (cfg) {
+            setWebhookConfigured(Boolean(cfg.webhookConfigured));
+          }
         })
         .catch(() => {
-          // Ignore config check errors in static fallback
+          setBackendUnavailable(true);
         });
     }
   }, [open]);
@@ -317,54 +369,70 @@ export const PlansModal: React.FC<PlansModalProps> = ({
     const loaded = await loadRazorpayCheckoutScript();
     if (!loaded || !window.Razorpay) {
       setVerifying(false);
-      setError('Could not load Razorpay Checkout. Check your network connection and try again.');
+      setError(
+        'Could not load Razorpay Checkout (blocked by browser/ad-blocker or network). Disable blockers for checkout.razorpay.com and try again.'
+      );
       return;
     }
 
-    const rzp = new window.Razorpay({
-      key: pendingOrder.razorpayKeyId,
-      amount: pendingOrder.amountInr * 100,
-      currency: 'INR',
-      name: 'Caissa Chess',
-      description: `${PLAN_CATALOG[pendingOrder.plan].name} Plan (₹${pendingOrder.amountInr.toLocaleString()})`,
-      order_id: pendingOrder.razorpayOrderId,
-      prefill: authUser ? { name: authUser.username } : undefined,
-      notes: {
-        plan: pendingOrder.plan,
-        caissaOrderId: pendingOrder.orderId,
-      },
-      theme: { color: '#059669' },
-      handler: async (response) => {
-        const res = await onVerifyPayment({
-          order: pendingOrder,
-          method: 'razorpay',
-          razorpayOrderId: response.razorpay_order_id,
-          razorpayPaymentId: response.razorpay_payment_id,
-          razorpaySignature: response.razorpay_signature,
-        });
-        setVerifying(false);
-        if (!res.ok || !res.receipt) {
-          setError(res.error || 'Razorpay payment verification failed.');
-          return;
-        }
-        setLatestReceipt(res.receipt);
-        setStep('receipt');
-      },
-      modal: {
-        ondismiss: () => {
-          setVerifying(false);
+    try {
+      const rzp = new window.Razorpay({
+        key: pendingOrder.razorpayKeyId,
+        amount: pendingOrder.amountInr * 100,
+        currency: 'INR',
+        name: 'Caissa Chess',
+        description: `${PLAN_CATALOG[pendingOrder.plan].name} Plan (₹${pendingOrder.amountInr.toLocaleString()})`,
+        order_id: pendingOrder.razorpayOrderId,
+        prefill: authUser ? { name: authUser.username } : undefined,
+        notes: {
+          plan: pendingOrder.plan,
+          caissaOrderId: pendingOrder.orderId,
         },
-      },
-    });
+        theme: { color: '#059669' },
+        handler: async (response) => {
+          try {
+            const res = await onVerifyPayment({
+              order: pendingOrder,
+              method: 'razorpay',
+              razorpayOrderId: response.razorpay_order_id,
+              razorpayPaymentId: response.razorpay_payment_id,
+              razorpaySignature: response.razorpay_signature,
+            });
+            if (!res.ok || !res.receipt) {
+              setError(res.error || 'Razorpay payment verification failed.');
+              return;
+            }
+            setLatestReceipt(res.receipt);
+            setStep('receipt');
+          } catch {
+            setError('Could not reach server to confirm your Razorpay payment.');
+          } finally {
+            setVerifying(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setVerifying(false);
+          },
+        },
+      });
 
-    rzp.on('payment.failed', (failure) => {
+      rzp.on('payment.failed', (failure) => {
+        setVerifying(false);
+        setError(
+          failure?.error?.description || 'Payment did not complete in Razorpay. Please try again.'
+        );
+      });
+
+      rzp.open();
+    } catch (err) {
       setVerifying(false);
       setError(
-        failure?.error?.description || 'Payment did not complete in Razorpay. Please try again.'
+        err instanceof Error && err.message
+          ? `Could not open Razorpay Checkout: ${err.message}`
+          : 'Could not open Razorpay Checkout in this browser window.'
       );
-    });
-
-    rzp.open();
+    }
   };
 
   return (
@@ -1201,7 +1269,9 @@ export const PlansModal: React.FC<PlansModalProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-[11px] text-stone-500 dark:text-zinc-400">
           <span>
-            {gatewayMode === 'live'
+            {backendUnavailable
+              ? 'Payment backend unreachable on this static host — open the live Caissa server app to run real Razorpay payments.'
+              : gatewayMode === 'live'
               ? authUser
                 ? `Billing synced to "${authUser.username}". Razorpay Live INR merchant settlement is active.`
                 : 'Razorpay Live INR merchant settlement is active. Sign in to sync upgraded plans across devices.'
@@ -1210,7 +1280,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
               : authUser
               ? `Billing synced to "${authUser.username}". Sandbox mode active until RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET are configured.`
               : 'Sandbox mode active until RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET are set in AI Studio Secrets.'}
-            {gatewayMode !== 'sandbox'
+            {!backendUnavailable && gatewayMode !== 'sandbox'
               ? webhookConfigured
                 ? ' · Webhook signature verification active.'
                 : ' · Set RAZORPAY_WEBHOOK_SECRET for async capture confirmation.'
