@@ -807,18 +807,6 @@ export default function App() {
     }
   };
 
-  const buildLocalSandboxOrder = (plan: Exclude<PlanTier, 'free'>): PaymentOrderInfo => {
-    const id = `local_ord_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    return {
-      orderId: id,
-      orderToken: `local_tok_${id}`,
-      plan,
-      amountInr: PLAN_CATALOG[plan].priceInr,
-      currency: 'INR',
-      provider: 'sandbox',
-    };
-  };
-
   const handleCreatePaymentOrder = async (
     plan: Exclude<PlanTier, 'free'>
   ): Promise<{ ok: boolean; order?: PaymentOrderInfo; error?: string }> => {
@@ -837,12 +825,10 @@ export default function App() {
 
       const contentType = (resp.headers.get('content-type') || '').toLowerCase();
       if (!contentType.includes('application/json')) {
-        if (!authToken) {
-          return { ok: true, order: buildLocalSandboxOrder(plan) };
-        }
         return {
           ok: false,
-          error: `Payment endpoint unavailable (HTTP ${resp.status}). Please refresh and try again.`,
+          error:
+            'Razorpay checkout requires the live Caissa server backend (not available on static GitHub Pages). Open the live server app to complete payment.',
         };
       }
 
@@ -862,10 +848,11 @@ export default function App() {
       }
       return { ok: true, order: data as PaymentOrderInfo };
     } catch {
-      if (!authToken) {
-        return { ok: true, order: buildLocalSandboxOrder(plan) };
-      }
-      return { ok: false, error: 'Unable to reach payment server.' };
+      return {
+        ok: false,
+        error:
+          'Unable to reach the payment server. Check your connection or open the live Caissa server app.',
+      };
     }
   };
 
@@ -889,50 +876,6 @@ export default function App() {
       razorpayPaymentId,
       razorpaySignature,
     } = payload;
-
-    if (order.orderId.startsWith('local_ord_') && !authToken) {
-      const cleanUpi = (upiId || '').trim();
-      const cleanBank = (bankName || '').trim();
-      const cleanOtp = (otpCode || '').trim();
-      let methodLabel = '';
-      if (method === 'upi') {
-        if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,32}$/.test(cleanUpi)) {
-          return { ok: false, error: 'Enter a valid UPI ID (for example, name@okicici).' };
-        }
-        methodLabel = `UPI (${cleanUpi})`;
-      } else if (method === 'netbanking') {
-        if (cleanBank.length < 2 || cleanBank.length > 40) {
-          return { ok: false, error: 'Select a bank for NetBanking authorization.' };
-        }
-        if (!/^\d{4,6}$/.test(cleanOtp)) {
-          return { ok: false, error: 'Enter the 4–6 digit bank authorization OTP (e.g. 123456).' };
-        }
-        methodLabel = `NetBanking (${cleanBank})`;
-      } else if (method === 'card') {
-        if (!/^\d{4,6}$/.test(cleanOtp)) {
-          return { ok: false, error: 'Complete gateway 3DS OTP confirmation (4–6 digits, e.g. 123456).' };
-        }
-        methodLabel = 'Card (3DS Tokenized)';
-      } else {
-        return { ok: false, error: 'Select UPI, NetBanking, or Card.' };
-      }
-
-      const receipt: PaymentReceipt = {
-        receiptId: `rcpt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        orderId: order.orderId,
-        plan: order.plan,
-        amountInr: order.amountInr,
-        currency: 'INR',
-        method,
-        methodLabel,
-        status: 'paid',
-        paidAt: new Date().toISOString(),
-      };
-      setPlanTier(order.plan);
-      setDailyUsage((prev) => normalizeQuotaUsage(prev));
-      setPaymentReceipts((prev) => [receipt, ...prev]);
-      return { ok: true, receipt };
-    }
 
     try {
       const headers: Record<string, string> = {

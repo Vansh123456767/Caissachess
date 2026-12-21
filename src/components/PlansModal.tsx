@@ -533,6 +533,28 @@ export const PlansModal: React.FC<PlansModalProps> = ({
           </div>
         </div>
 
+        {/* Static-host / unreachable backend notice */}
+        {backendUnavailable && (
+          <div className="p-4 rounded-xl border border-amber-500/50 bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-100 text-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-semibold">
+                Razorpay payment server is not running on this host
+              </div>
+              <p className="text-amber-800/90 dark:text-amber-200/80">
+                This site is serving static files only (such as GitHub Pages). Open the live Caissa server app to pay with Razorpay.
+              </p>
+            </div>
+            <a
+              href="https://ais-pre-6anarjk4nf6fucetl46k3x-673110512769.asia-southeast1.run.app?tab=plans"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold whitespace-nowrap shrink-0"
+            >
+              Open Live Checkout
+            </a>
+          </div>
+        )}
+
         {/* STEP 1: PLANS GRID */}
         {step === 'plans' && (
           <>
