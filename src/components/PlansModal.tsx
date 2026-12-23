@@ -313,7 +313,12 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       return;
     }
     setPendingOrder(res.order);
-    setOtpCode('');
+    if (res.order.provider === 'sandbox') {
+      setUpiId((prev) => prev.trim() || 'demo@okicici');
+      setOtpCode('123456');
+    } else {
+      setOtpCode('');
+    }
     setStep('checkout');
   };
 
@@ -855,8 +860,21 @@ export const PlansModal: React.FC<PlansModalProps> = ({
               ) : (
                 <>
                   <div className="space-y-2">
-                    <div className="text-xs font-semibold text-stone-700 dark:text-zinc-300">
-                      Select Payment Method
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-semibold text-stone-700 dark:text-zinc-300">
+                        Select Payment Method (Test Mode)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUpiId('demo@okicici');
+                          setOtpCode('123456');
+                          setError(null);
+                        }}
+                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        Fill test details
+                      </button>
                     </div>
                     <div className="grid grid-cols-3 gap-2">
                       {(
