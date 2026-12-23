@@ -134,7 +134,8 @@ interface PlansModalProps {
   receipts: PaymentReceipt[];
   onDowngradeFree: () => Promise<{ ok: boolean; error?: string }>;
   onCreatePaymentOrder: (
-    plan: Exclude<PlanTier, 'free'>
+    plan: Exclude<PlanTier, 'free'>,
+    options?: { preferLocalSandbox?: boolean }
   ) => Promise<{ ok: boolean; order?: PaymentOrderInfo; error?: string }>;
   onVerifyPayment: (payload: {
     order: PaymentOrderInfo;
@@ -254,7 +255,9 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       setAdminPassword('');
       setShowAdminPassword(false);
       setAdminSubmitting(false);
-      fetch(resolvePaymentApiUrl('/api/payments/config'))
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+      fetch(resolvePaymentApiUrl('/api/payments/config'), { signal: controller.signal })
         .then(async (r) => {
           const ct = (r.headers.get('content-type') || '').toLowerCase();
           if (!r.ok || !ct.includes('application/json')) {
@@ -274,6 +277,9 @@ export const PlansModal: React.FC<PlansModalProps> = ({
         })
         .catch(() => {
           setBackendUnavailable(true);
+        })
+        .finally(() => {
+          window.clearTimeout(timeoutId);
         });
     }
   }, [open]);
@@ -306,7 +312,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
     }
 
     setCreatingOrderFor(tier);
-    const res = await onCreatePaymentOrder(tier);
+    const res = await onCreatePaymentOrder(tier, { preferLocalSandbox: backendUnavailable });
     setCreatingOrderFor(null);
     if (!res.ok || !res.order) {
       setError(res.error || 'Could not create payment order.');
@@ -544,20 +550,15 @@ export const PlansModal: React.FC<PlansModalProps> = ({
           <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-50/60 dark:bg-amber-950/25 text-amber-900 dark:text-amber-100 text-xs flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 min-w-0">
               <div className="font-semibold">
-                Built-in test checkout active on this static host
+                Test Checkout Active (No Real Charge)
               </div>
               <p className="text-amber-800/90 dark:text-amber-200/80">
-                You can test plans right here with demo checkout, or open the live server app for real Razorpay Checkout.
+                Click <strong>Pay ₹100 for Pro</strong> or <strong>Pay ₹1,000 for Max</strong> below to test upgrades, receipts, and unlimited quotas right here instantly.
               </p>
             </div>
-            <a
-              href="https://ais-pre-6anarjk4nf6fucetl46k3x-673110512769.asia-southeast1.run.app?tab=plans"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold whitespace-nowrap shrink-0"
-            >
-              Open Razorpay Checkout
-            </a>
+            <span className="px-2.5 py-1 rounded-md border border-amber-500/40 bg-white/70 dark:bg-zinc-900/70 text-[11px] font-semibold text-amber-800 dark:text-amber-200 whitespace-nowrap shrink-0">
+              Demo / Test Mode
+            </span>
           </div>
         )}
 
@@ -1311,7 +1312,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-[11px] text-stone-500 dark:text-zinc-400">
           <span>
             {backendUnavailable
-              ? 'Built-in test checkout active on this static host — open the live Caissa server app for real Razorpay payments.'
+              ? 'Built-in Test Checkout active — upgrades and receipts save directly in this browser with no real charge.'
               : gatewayMode === 'live'
               ? authUser
                 ? `Billing synced to "${authUser.username}". Razorpay Live INR merchant settlement is active.`

@@ -830,10 +830,16 @@ export default function App() {
   };
 
   const handleCreatePaymentOrder = async (
-    plan: Exclude<PlanTier, 'free'>
+    plan: Exclude<PlanTier, 'free'>,
+    options?: { preferLocalSandbox?: boolean }
   ): Promise<{ ok: boolean; order?: PaymentOrderInfo; error?: string }> => {
+    if (options?.preferLocalSandbox) {
+      return { ok: true, order: buildLocalSandboxOrder(plan) };
+    }
     const serverAuthToken =
       authToken && !isLocalAuthToken(authToken) ? authToken : null;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 5000);
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -845,6 +851,7 @@ export default function App() {
         method: 'POST',
         headers,
         body: JSON.stringify({ plan }),
+        signal: controller.signal,
       });
 
       const contentType = (resp.headers.get('content-type') || '').toLowerCase();
@@ -869,6 +876,8 @@ export default function App() {
       return { ok: true, order: data as PaymentOrderInfo };
     } catch {
       return { ok: true, order: buildLocalSandboxOrder(plan) };
+    } finally {
+      window.clearTimeout(timeoutId);
     }
   };
 

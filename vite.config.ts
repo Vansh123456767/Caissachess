@@ -47,7 +47,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          cacheId: 'caissa-imperial-v19',
+          cacheId: 'caissa-imperial-v20',
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
