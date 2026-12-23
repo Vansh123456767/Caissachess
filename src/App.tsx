@@ -1567,6 +1567,22 @@ export default function App() {
             )}
             <button
               type="button"
+              onClick={() => setActiveTab('plans')}
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                activeTab === 'plans'
+                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                  : planTier === 'free'
+                  ? 'border-amber-400/70 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-950/60'
+                  : 'border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/60'
+              }`}
+              title="Plans, Upgrade & Razorpay Checkout"
+              aria-label="Open plans and payments"
+            >
+              <Crown className="w-3.5 h-3.5 shrink-0" />
+              <span>{planTier === 'free' ? 'Plans' : PLAN_CATALOG[planTier].name}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setRewardsModalOpen(true)}
               className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
               title="XP Level, Caissa Coins, Shop & Trophies"
