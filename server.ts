@@ -1285,6 +1285,27 @@ async function startServer() {
     next();
   });
 
+  // Strict CORS allowlist scoped solely to payment endpoints for the static custom domain
+  const PAYMENT_ALLOWED_ORIGINS = new Set([
+    'https://caissachessstudio.in',
+    'https://www.caissachessstudio.in',
+    'http://localhost:3000',
+  ]);
+  app.use('/api/payments', (req: Request, res: Response, next: NextFunction) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    if (origin && PAYMENT_ALLOWED_ORIGINS.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Admin-Token');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   // Block direct HTTP access to dotfiles, store files, server code, and source maps
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (isSensitiveRequestPath(req.path)) {

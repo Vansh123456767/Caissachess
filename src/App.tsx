@@ -25,6 +25,7 @@ import {
 import { parseFen, parsePgn, VARIANTS } from './engine/chessEngine';
 import { detectOpeningFromMoves } from './catalog/openings';
 import { LANGUAGES, translate } from './catalog/i18n';
+import { resolvePaymentApiUrl } from './utils/paymentApi';
 import { PlayView } from './components/PlayView';
 import { AnalysisView } from './components/AnalysisView';
 import { StudiesView } from './components/StudiesView';
@@ -653,7 +654,7 @@ export default function App() {
         mergeCloudSnapshotIntoLocal(syncRes.snapshot);
       }
     });
-    fetch('/api/payments/history', {
+    fetch(resolvePaymentApiUrl('/api/payments/history'), {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((r) => r.json())
@@ -840,7 +841,7 @@ export default function App() {
       if (serverAuthToken) {
         headers.Authorization = `Bearer ${serverAuthToken}`;
       }
-      const resp = await fetch('/api/payments/create-order', {
+      const resp = await fetch(resolvePaymentApiUrl('/api/payments/create-order'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ plan }),
@@ -957,7 +958,7 @@ export default function App() {
       if (serverAuthToken) {
         headers.Authorization = `Bearer ${serverAuthToken}`;
       }
-      const resp = await fetch('/api/payments/verify', {
+      const resp = await fetch(resolvePaymentApiUrl('/api/payments/verify'), {
         method: 'POST',
         headers,
         body: JSON.stringify({

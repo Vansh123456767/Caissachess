@@ -8,6 +8,7 @@ import {
   PlanTier,
 } from '../types/chess';
 import { PLAN_CATALOG, getPlanLimits, normalizeQuotaUsage } from '../catalog/plans';
+import { resolvePaymentApiUrl } from '../utils/paymentApi';
 import {
   ArrowLeft,
   Building2,
@@ -253,7 +254,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       setAdminPassword('');
       setShowAdminPassword(false);
       setAdminSubmitting(false);
-      fetch('/api/payments/config')
+      fetch(resolvePaymentApiUrl('/api/payments/config'))
         .then(async (r) => {
           const ct = (r.headers.get('content-type') || '').toLowerCase();
           if (!r.ok || !ct.includes('application/json')) {
